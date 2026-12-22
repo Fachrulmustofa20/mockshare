@@ -94,7 +94,7 @@ The server serves both the web dashboard and mock endpoints on `http://localhost
 
 ---
 
-## macOS Desktop App
+## Desktop App (macOS, Windows & Linux)
 
 ### Run Electron in Dev Mode
 
@@ -102,19 +102,34 @@ The server serves both the web dashboard and mock endpoints on `http://localhost
 npm run mac:dev
 ```
 
-### Build `.app` and `.dmg` Installer
+### Build Desktop Installers Locally
 
 ```bash
+# macOS (.dmg & .zip)
 npm run mac:build
+
+# Windows (.exe NSIS & portable — run on Windows or with Wine)
+npm run win:build
+
+# Linux (.AppImage, .deb & .tar.gz — run on Linux)
+npm run linux:build
 ```
 
-Generated artifacts are placed in `release/`:
-- `release/MockShare-1.0.0-arm64.dmg`
-- `release/mac-arm64/MockShare.app`
-- `release/MockShare-1.0.0-arm64-mac.zip`
+### Automated Cross-Platform Releases (GitHub Actions)
 
-Desktop data (SQLite database & `settings.json`) is stored in:
-`~/Library/Application Support/MockShare/data/`
+This repository includes [.github/workflows/release.yml](./.github/workflows/release.yml), which automatically builds native **macOS**, **Windows**, and **Linux** installers on GitHub's runners whenever you push a version tag:
+
+```bash
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+All generated installers (`.dmg`, `.zip`, `.exe`, `.AppImage`, `.deb`, `.tar.gz`) are automatically attached to the GitHub Release.
+
+Desktop data (SQLite database & `settings.json`) is stored in the OS user data directory:
+- **macOS:** `~/Library/Application Support/MockShare/data/`
+- **Windows:** `%APPDATA%\MockShare\data\`
+- **Linux:** `~/.config/MockShare/data/`
 
 > **Note (macOS Gatekeeper):** Since the local build is unsigned, if macOS blocks opening the app, right-click `MockShare.app` → **Open**, or run:
 > ```bash

@@ -1027,7 +1027,7 @@ const clientDist = process.env.MOCKSHARE_CLIENT_DIST
   ? path.resolve(process.env.MOCKSHARE_CLIENT_DIST)
   : path.resolve(process.cwd(), '../client/dist');
 if (fs.existsSync(clientDist)) {
-  const relDist = path.relative(process.cwd(), clientDist) || '.';
+  const relDist = (path.relative(process.cwd(), clientDist) || '.').replace(/\\/g, '/');
   app.use('/*', serveStatic({ root: relDist }));
   app.get('*', (c) => {
     const html = fs.readFileSync(path.join(clientDist, 'index.html'), 'utf-8');

@@ -14,7 +14,9 @@
     "start": "npm --prefix server run start",
     "bundle:server": "./server/node_modules/.bin/esbuild server/src/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:node:sqlite",
     "mac:dev": "npm run build && npm run bundle:server && electron .",
-    "mac:build": "npm run build && npm run bundle:server && electron-builder --mac"
+    "mac:build": "npm run build && npm run bundle:server && electron-builder --mac",
+    "win:build": "npm run build && npm run bundle:server && electron-builder --win",
+    "linux:build": "npm run build && npm run bundle:server && electron-builder --linux"
   },
   "build": {
     "appId": "com.fachrulmustofa.mockshare",
@@ -41,6 +43,20 @@
       "target": [
         "dmg",
         "zip"
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "linux": {
+      "category": "Development",
+      "target": [
+        "AppImage",
+        "deb",
+        "tar.gz"
       ]
     }
   },

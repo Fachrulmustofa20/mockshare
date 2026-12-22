@@ -1,0 +1,32 @@
+@import "tailwindcss";
+
+:root {
+  --ms-ink: #50514f;
+  --ms-coral: #f25f5c;
+  --ms-yellow: #ffe066;
+  --ms-blue: #247ba0;
+  --ms-mint: #70c1b3;
+  --ms-surface: #ffffff;
+  --ms-surface-muted: #f5f5f4;
+  --ms-surface-subtle: #ebeceb;
+  --ms-border: #e0e1df;
+}
+
+@layer base {
+  body {
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    color: var(--ms-ink);
+    background-color: var(--ms-surface-muted);
+  }
+}
+
+/* Modern dialog scroll containment & soft backdrop */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(80, 81, 79, 0.32);
+  backdrop-filter: blur(3px);
+}

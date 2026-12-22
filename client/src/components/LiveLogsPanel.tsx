@@ -1,0 +1,205 @@
+import { useEffect, useState } from 'react';
+import { Activity, Pause, Play, Trash2 } from 'lucide-react';
+import type { RequestLog } from '../types';
+import { MethodBadge } from './MethodBadge';
+import { Button } from './ui/Button';
+
+interface LiveLogsPanelProps {
+  projectId: string;
+  initialLogs: RequestLog[];
+  onClearLogs: () => Promise<void>;
+}
+
+export function LiveLogsPanel({ projectId, initialLogs, onClearLogs }: LiveLogsPanelProps) {
+  const [logs, setLogs] = useState<RequestLog[]>(initialLogs);
+  const [selectedLog, setSelectedLog] = useState<RequestLog | null>(null);
+  const [paused, setPaused] = useState(false);
+
+  useEffect(() => {
+    setLogs(initialLogs);
+    setSelectedLog(initialLogs[0] ?? null);
+  }, [initialLogs]);
+
+  useEffect(() => {
+    if (!projectId || paused) return;
+
+    const evtSource = new EventSource(`/api/projects/${projectId}/logs/stream`);
+    evtSource.addEventListener('log', (event) => {
+      try {
+        const entry = JSON.parse((event as MessageEvent).data) as RequestLog;
+        setLogs((prev) => [entry, ...prev].slice(0, 200));
+        setSelectedLog((prev) => prev ?? entry);
+      } catch {
+        // Ignore parse error
+      }
+    });
+
+    return () => {
+      evtSource.close();
+    };
+  }, [projectId, paused]);
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-white">
+      <div className="flex items-center justify-between border-b border-[#EFECE6] px-6 py-3">
+        <div className="flex items-center gap-2.5">
+          <span
+            className={`h-2 w-2 rounded-full ${paused ? 'bg-[#50514F]/35' : 'bg-[#70C1B3]'}`}
+            aria-hidden="true"
+          />
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-[#50514F]">
+            Live Request Logs ({logs.length})
+          </h2>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" size="xs" onClick={() => setPaused((p) => !p)}>
+            {paused ? (
+              <Play className="h-3 w-3 text-[#70C1B3]" />
+            ) : (
+              <Pause className="h-3 w-3 text-[#6E590B]" />
+            )}
+            {paused ? 'Resume' : 'Pause'}
+          </Button>
+          <Button
+            variant="danger"
+            size="xs"
+            onClick={async () => {
+              await onClearLogs();
+              setLogs([]);
+              setSelectedLog(null);
+            }}
+          >
+            <Trash2 className="h-3 w-3" />
+            Clear
+          </Button>
+        </div>
+      </div>
+
+      {logs.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-[#78716C]">
+          <Activity className="mb-2.5 h-7 w-7 opacity-35" />
+          <p className="text-sm font-medium text-[#44403C]">Waiting for incoming mock requests</p>
+          <p className="mt-1 text-xs text-[#78716C]">
+            Send a request to your project&apos;s shareable URL to inspect it live.
+          </p>
+        </div>
+      ) : (
+        <div className="grid flex-1 grid-cols-1 overflow-hidden lg:grid-cols-12">
+          {/* Log List */}
+          <div className="overflow-y-auto border-b border-[#EFECE6] lg:col-span-5 lg:border-b-0 lg:border-r">
+            {logs.map((log) => {
+              const active = selectedLog?.id === log.id;
+              const statusColor =
+                log.responseStatus >= 500
+                  ? 'text-[#F25F5C]'
+                  : log.responseStatus >= 400
+                    ? 'text-[#6E590B]'
+                    : 'text-[#265C53]';
+
+              return (
+                <button
+                  key={log.id}
+                  type="button"
+                  onClick={() => setSelectedLog(log)}
+                  className={`flex w-full items-center justify-between gap-2 border-b border-[#F3F1EC] px-5 py-3 text-left transition ${
+                    active ? 'bg-[#F3F1EC]' : 'hover:bg-[#FAF9F6]'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <MethodBadge method={log.method} />
+                      <span className="truncate font-mono text-xs text-[#1C1917]">{log.fullUrl}</span>
+                    </div>
+                    <div className="mt-1 flex items-center gap-2 text-[11px] text-[#78716C]">
+                      <span className="truncate">
+                        {log.matched ? log.ruleName ?? 'Matched' : 'Unmatched (404)'}
+                      </span>
+                      <span>·</span>
+                      <span className="tabular-nums">
+                        {new Date(log.createdAt).toLocaleTimeString()}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className={`font-mono text-xs font-semibold tabular-nums ${statusColor}`}>
+                      {log.responseStatus}
+                    </div>
+                    <div className="font-mono text-[10px] tabular-nums text-[#A8A29E]">
+                      {log.durationMs}ms
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Log Details */}
+          <div className="overflow-y-auto bg-[#FCFBF9] p-6 lg:col-span-7">
+            {selectedLog ? (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE6] pb-3.5">
+                  <div className="flex items-center gap-2">
+                    <MethodBadge method={selectedLog.method} />
+                    <code className="font-mono text-xs text-[#1C1917]">{selectedLog.fullUrl}</code>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs tabular-nums">
+                    <span className="font-mono text-[#44403C]">
+                      Status: <strong>{selectedLog.responseStatus}</strong>
+                    </span>
+                    <span className="font-mono text-[#78716C]">
+                      {selectedLog.durationMs}ms
+                      {selectedLog.delayMs > 0 && ` (delay: ${selectedLog.delayMs}ms)`}
+                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <h4 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#78716C]">
+                    Request Headers
+                  </h4>
+                  <pre className="max-h-36 overflow-auto rounded-lg border border-[#E5E2DA] bg-[#F7F5F0] p-3 font-mono text-[11px] text-[#292524]">
+                    {JSON.stringify(selectedLog.requestHeaders, null, 2)}
+                  </pre>
+                </div>
+
+                {Object.keys(selectedLog.requestQuery).length > 0 && (
+                  <div>
+                    <h4 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#78716C]">
+                      Query Parameters
+                    </h4>
+                    <pre className="max-h-28 overflow-auto rounded-lg border border-[#E5E2DA] bg-[#F7F5F0] p-3 font-mono text-[11px] text-[#247BA0]">
+                      {JSON.stringify(selectedLog.requestQuery, null, 2)}
+                    </pre>
+                  </div>
+                )}
+
+                {selectedLog.requestBody && (
+                  <div>
+                    <h4 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#78716C]">
+                      Request Body
+                    </h4>
+                    <pre className="max-h-40 overflow-auto rounded-lg border border-[#E5E2DA] bg-[#F7F5F0] p-3 font-mono text-[11px] text-[#57534E]">
+                      {selectedLog.requestBody}
+                    </pre>
+                  </div>
+                )}
+
+                <div>
+                  <h4 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#78716C]">
+                    Response Body
+                  </h4>
+                  <pre className="max-h-52 overflow-auto rounded-lg border border-[#E5E2DA] bg-white p-3 font-mono text-[11px] text-[#292524]">
+                    {selectedLog.responseBody || '(empty)'}
+                  </pre>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-[#78716C]">Select a log entry to inspect details.</p>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

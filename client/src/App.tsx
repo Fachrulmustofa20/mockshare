@@ -1,0 +1,580 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { api } from './api';
+import { ConfirmModal } from './components/ConfirmModal';
+import { EndpointHeader } from './components/EndpointHeader';
+import { EndpointModal } from './components/EndpointModal';
+import { EndpointsSidebar } from './components/EndpointsSidebar';
+import { LiveLogsPanel } from './components/LiveLogsPanel';
+import { InteractiveTour } from './components/InteractiveTour';
+import { Navbar } from './components/Navbar';
+import { ProjectModal } from './components/ProjectModal';
+import { RuleEditor } from './components/RuleEditor';
+import { RulesList } from './components/RulesList';
+import { SettingsModal } from './components/SettingsModal';
+import { TryItModal } from './components/TryItModal';
+import { Button } from './components/ui/Button';
+import { LoadingOverlay } from './components/ui/LoadingOverlay';
+import { ResizeHandle } from './components/ui/ResizeHandle';
+import type { Endpoint, HttpMethod, Project, RequestLog, ResponseRule } from './types';
+
+interface AppProps {
+  userId?: string;
+  userSlot?: ReactNode;
+  authNotice?: string;
+}
+
+export function App({ userId, userSlot, authNotice }: AppProps = {}) {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string>('');
+  const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
+  const [folders, setFolders] = useState<string[]>([]);
+  const [activeEndpointId, setActiveEndpointId] = useState<string>('');
+  const [rules, setRules] = useState<ResponseRule[]>([]);
+  const [activeRuleId, setActiveRuleId] = useState<string>('');
+  const [logs, setLogs] = useState<RequestLog[]>([]);
+
+  const [mainTab, setMainTab] = useState<'endpoints' | 'logs'>('endpoints');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [endpointsWidthPct, setEndpointsWidthPct] = useState(24);
+  const [rulesWidthPct, setRulesWidthPct] = useState(34);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const mainSplitRef = useRef<HTMLDivElement>(null);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [endpointModalOpen, setEndpointModalOpen] = useState(false);
+  const [editingEndpoint, setEditingEndpoint] = useState<Endpoint | null>(null);
+  const [defaultEndpointFolder, setDefaultEndpointFolder] = useState('');
+  const [confirmDeactivateEp, setConfirmDeactivateEp] = useState<Endpoint | null>(null);
+  const [confirmDeleteEp, setConfirmDeleteEp] = useState<Endpoint | null>(null);
+  const [confirmDeleteRule, setConfirmDeleteRule] = useState<ResponseRule | null>(null);
+  const [tryItOpen, setTryItOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [autoSaving, setAutoSaving] = useState(false);
+  const [initialLoaded, setInitialLoaded] = useState(false);
+  const pendingDraftRef = useRef<{ ruleId: string; patch: Partial<ResponseRule> } | null>(null);
+
+  const guideStorageKey = `mockshare_guide_seen_${userId || 'local'}`;
+
+  const startTour = () => {
+    setMainTab('endpoints');
+    setSidebarOpen(true);
+    setGuideOpen(true);
+  };
+
+  useEffect(() => {
+    if (!initialLoaded) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        if (localStorage.getItem(guideStorageKey)) return;
+        const settings = await api.getSettings();
+        if (!cancelled && !settings.guideSeen) {
+          setMainTab('endpoints');
+          setSidebarOpen(true);
+          setGuideOpen(true);
+        }
+      } catch {
+        // Ignore storage/network errors
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [guideStorageKey, initialLoaded]);
+
+  const handleCloseGuide = () => {
+    setGuideOpen(false);
+    try {
+      localStorage.setItem(guideStorageKey, '1');
+    } catch {
+      // Ignore storage errors
+    }
+    api.updateSettings({ guideSeen: true }).catch(() => {});
+  };
+
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
+  const activeEndpoint = endpoints.find((e) => e.id === activeEndpointId) ?? null;
+  const activeRule = rules.find((r) => r.id === activeRuleId) ?? null;
+
+  const loadProjects = useCallback(async () => {
+    const list = await api.listProjects();
+    setProjects(list);
+    setActiveProjectId((prev) => {
+      if (prev && list.some((p) => p.id === prev)) return prev;
+      return list[0]?.id ?? '';
+    });
+    if (list.length === 0) {
+      setInitialLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadProjects();
+  }, [loadProjects]);
+
+  const loadProjectData = useCallback(async (projectId: string) => {
+    if (!projectId) {
+      setEndpoints([]);
+      setFolders([]);
+      setLogs([]);
+      return;
+    }
+    const [eps, folderList, projectLogs] = await Promise.all([
+      api.listEndpoints(projectId),
+      api.listFolders(projectId),
+      api.listLogs(projectId, 100),
+    ]);
+    setEndpoints(eps);
+    setFolders(folderList);
+    setLogs(projectLogs);
+    setActiveEndpointId((prev) => {
+      if (prev && eps.some((e) => e.id === prev)) return prev;
+      return eps[0]?.id ?? '';
+    });
+    if (eps.length === 0) {
+      setInitialLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadProjectData(activeProjectId);
+  }, [activeProjectId, loadProjectData]);
+
+  const loadRules = useCallback(async (endpointId: string) => {
+    if (!endpointId) {
+      setRules([]);
+      setActiveRuleId('');
+      return;
+    }
+    const list = await api.listRules(endpointId);
+    setRules(list);
+    setActiveRuleId((prev) => {
+      if (prev && list.some((r) => r.id === prev)) return prev;
+      return list[0]?.id ?? '';
+    });
+    setInitialLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    loadRules(activeEndpointId);
+  }, [activeEndpointId, loadRules]);
+
+  const shareableBaseUrl = activeProject
+    ? `${window.location.origin}/m/${activeProject.slug}`
+    : '';
+
+  const copyShareUrl = async (text: string) => {
+    await navigator.clipboard.writeText(text);
+    setCopiedUrl(true);
+    setTimeout(() => setCopiedUrl(false), 1800);
+  };
+
+  const handleSaveProject = async (data: { name: string; slug: string; description: string }) => {
+    if (editingProject) {
+      await api.updateProject(editingProject.id, data);
+      await loadProjects();
+    } else {
+      const created = await api.createProject(data);
+      await loadProjects();
+      setActiveProjectId(created.id);
+    }
+  };
+
+  const handleDeleteProject = async () => {
+    if (!activeProject) return;
+    if (!window.confirm(`Delete project "${activeProject.name}" and all its endpoints?`)) return;
+    await api.deleteProject(activeProject.id);
+    setActiveProjectId('');
+    await loadProjects();
+  };
+
+  const handleSaveEndpoint = async (data: {
+    folder: string;
+    method: HttpMethod;
+    path: string;
+    name: string;
+  }) => {
+    if (!activeProject) return;
+    if (editingEndpoint) {
+      await api.updateEndpoint(editingEndpoint.id, data);
+      await loadProjectData(activeProject.id);
+    } else {
+      const created = await api.createEndpoint(activeProject.id, data);
+      await loadProjectData(activeProject.id);
+      setActiveEndpointId(created.id);
+    }
+  };
+
+  const existingFolders = Array.from(
+    new Set([
+      ...folders,
+      ...endpoints.map((e) => e.folder.trim()).filter(Boolean),
+    ])
+  ).sort((a, b) => a.localeCompare(b));
+
+  const handleCreateFolder = async (name: string) => {
+    if (!activeProjectId) return;
+    await api.createFolder(activeProjectId, name);
+    await loadProjectData(activeProjectId);
+  };
+
+  const handleToggleEndpoint = async (ep: Endpoint) => {
+    if (ep.enabled) {
+      setConfirmDeactivateEp(ep);
+      return;
+    }
+    await api.updateEndpoint(ep.id, { enabled: true });
+    await loadProjectData(activeProjectId);
+  };
+
+  const handleDeleteEndpoint = (ep: Endpoint) => {
+    setConfirmDeleteEp(ep);
+  };
+
+  const handleMoveEndpointToFolder = async (endpointId: string, folder: string) => {
+    const ep = endpoints.find((item) => item.id === endpointId);
+    if (!ep || ep.folder === folder) return;
+    await api.updateEndpoint(endpointId, { folder });
+    await loadProjectData(activeProjectId);
+  };
+
+  const handleReorderEndpoints = async (
+    items: { id: string; folder: string; position: number }[]
+  ) => {
+    if (!activeProjectId) return;
+    const itemMap = new Map(items.map((item) => [item.id, item]));
+    setEndpoints((prev) =>
+      [...prev]
+        .map((ep) => {
+          const updated = itemMap.get(ep.id);
+          return updated ? { ...ep, folder: updated.folder, position: updated.position } : ep;
+        })
+        .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+    );
+    await api.reorderEndpoints(activeProjectId, items);
+  };
+
+  const handleRenameFolder = async (oldName: string, newName: string) => {
+    if (!activeProjectId || oldName === newName) return;
+    await api.renameFolder(activeProjectId, oldName, newName);
+    await loadProjectData(activeProjectId);
+  };
+
+  const handleDeleteFolder = async (folderName: string) => {
+    if (!activeProjectId) return;
+    const activeEp = endpoints.find((e) => e.id === activeEndpointId);
+    await api.deleteFolder(activeProjectId, folderName);
+    if (activeEp && activeEp.folder === folderName) {
+      setActiveEndpointId('');
+    }
+    await loadProjectData(activeProjectId);
+  };
+
+  const handleAddRule = async () => {
+    if (!activeEndpoint) return;
+    const created = await api.createRule(activeEndpoint.id, {
+      name: `Response Rule ${rules.length + 1}`,
+      statusCode: 200,
+      responseHeaders: { 'Content-Type': 'application/json' },
+      responseBody: JSON.stringify({ message: 'Custom conditional response' }, null, 2),
+      delayEnabled: false,
+      delayMs: 0,
+    });
+    await loadRules(activeEndpoint.id);
+    setActiveRuleId(created.id);
+  };
+
+  const handleDraftChange = useCallback(
+    (ruleId: string, patch: Partial<ResponseRule> | null) => {
+      pendingDraftRef.current = patch ? { ruleId, patch } : null;
+    },
+    []
+  );
+
+  const handleOpenTestRequest = async () => {
+    const draft = pendingDraftRef.current;
+    if (draft && draft.ruleId === activeRuleId) {
+      setAutoSaving(true);
+      try {
+        await api.updateRule(draft.ruleId, draft.patch);
+        pendingDraftRef.current = null;
+        await loadRules(activeEndpointId);
+      } finally {
+        setAutoSaving(false);
+      }
+    }
+    setTryItOpen(true);
+  };
+
+  const handleSaveRule = async (ruleId: string, patch: Partial<ResponseRule>) => {
+    await api.updateRule(ruleId, patch);
+    pendingDraftRef.current = null;
+    await loadRules(activeEndpointId);
+  };
+
+  const handleDeleteRule = (ruleId: string) => {
+    const rule = rules.find((r) => r.id === ruleId);
+    if (rule) setConfirmDeleteRule(rule);
+  };
+
+  return (
+    <div className="flex h-screen flex-col bg-[#F5F5F4] text-[#50514F]">
+      <Navbar
+        projects={projects}
+        activeProject={activeProject}
+        activeProjectId={activeProjectId}
+        mainTab={mainTab}
+        sidebarOpen={sidebarOpen}
+        logsCount={logs.length}
+        copiedUrl={copiedUrl}
+        shareableBaseUrl={shareableBaseUrl}
+        onSelectProject={setActiveProjectId}
+        onNewProject={() => {
+          setEditingProject(null);
+          setProjectModalOpen(true);
+        }}
+        onEditProject={() => {
+          if (!activeProject) return;
+          setEditingProject(activeProject);
+          setProjectModalOpen(true);
+        }}
+        onDeleteProject={handleDeleteProject}
+        onCopyUrl={() => copyShareUrl(shareableBaseUrl)}
+        onTabChange={setMainTab}
+        onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+        onOpenGuide={startTour}
+        onOpenSettings={() => setSettingsOpen(true)}
+        userSlot={userSlot}
+      />
+
+      {authNotice && (
+        <div className="border-b border-[#FFE066] bg-[#FFE066]/30 px-5 py-1.5 text-center text-[11px] font-medium text-[#6E590B]">
+          {authNotice}
+        </div>
+      )}
+
+      {!activeProject ? (
+        <main className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+          <p className="text-sm text-[#78716C]">No mock project selected.</p>
+          <Button
+            variant="primary"
+            size="md"
+            onClick={() => {
+              setEditingProject(null);
+              setProjectModalOpen(true);
+            }}
+            className="mt-3"
+          >
+            Create Your First Mock Project
+          </Button>
+        </main>
+      ) : mainTab === 'logs' ? (
+        <main className="flex-1 overflow-hidden">
+          <LiveLogsPanel
+            projectId={activeProject.id}
+            initialLogs={logs}
+            onClearLogs={async () => {
+              await api.clearLogs(activeProject.id);
+            }}
+          />
+        </main>
+      ) : (
+        <main
+          ref={mainSplitRef}
+          className="flex flex-1 flex-col overflow-hidden md:flex-row"
+        >
+          {sidebarOpen && (
+            <>
+              <div
+                style={{ '--endpoints-width': `${endpointsWidthPct}%` } as React.CSSProperties}
+                className="max-h-64 shrink-0 overflow-hidden md:max-h-none md:w-[var(--endpoints-width)]"
+              >
+                <EndpointsSidebar
+                  endpoints={endpoints}
+                  folders={existingFolders}
+                  activeEndpointId={activeEndpointId}
+                  shareableBaseUrl={shareableBaseUrl}
+                  onSelect={setActiveEndpointId}
+                  onAdd={(folder = '') => {
+                    setEditingEndpoint(null);
+                    setDefaultEndpointFolder(folder);
+                    setEndpointModalOpen(true);
+                  }}
+                  onEdit={(ep) => {
+                    setEditingEndpoint(ep);
+                    setDefaultEndpointFolder(ep.folder);
+                    setEndpointModalOpen(true);
+                  }}
+                  onDelete={handleDeleteEndpoint}
+                  onMoveToFolder={handleMoveEndpointToFolder}
+                  onReorderEndpoints={handleReorderEndpoints}
+                  onRenameFolder={handleRenameFolder}
+                  onDeleteFolder={handleDeleteFolder}
+                />
+              </div>
+
+              <ResizeHandle
+                containerRef={mainSplitRef}
+                minPct={16}
+                maxPct={45}
+                breakpoint="md"
+                onResize={setEndpointsWidthPct}
+              />
+            </>
+          )}
+
+          <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-white">
+            {!activeEndpoint ? (
+              <div className="flex flex-1 items-center justify-center text-xs text-[#78716C]">
+                Select or create an endpoint to configure its multiple response rules.
+              </div>
+            ) : (
+              <div className="flex flex-1 flex-col overflow-hidden">
+                <EndpointHeader
+                  project={activeProject}
+                  endpoint={activeEndpoint}
+                  activeRule={activeRule}
+                  shareableBaseUrl={shareableBaseUrl}
+                  onToggleEnabled={() => handleToggleEndpoint(activeEndpoint)}
+                  onTestRequest={handleOpenTestRequest}
+                />
+
+                <div
+                  ref={splitContainerRef}
+                  className="flex flex-1 flex-col overflow-hidden lg:flex-row"
+                >
+                  <div
+                    style={{ '--rules-width': `${rulesWidthPct}%` } as React.CSSProperties}
+                    className="max-h-64 shrink-0 overflow-hidden lg:max-h-none lg:w-[var(--rules-width)]"
+                  >
+                    <RulesList
+                      rules={rules}
+                      activeRuleId={activeRuleId}
+                      onSelect={setActiveRuleId}
+                      onAdd={handleAddRule}
+                    />
+                  </div>
+
+                  <ResizeHandle
+                    containerRef={splitContainerRef}
+                    minPct={22}
+                    maxPct={60}
+                    onResize={setRulesWidthPct}
+                  />
+
+                  <div className="min-w-0 flex-1 overflow-hidden">
+                    {activeRule ? (
+                      <RuleEditor
+                        rule={activeRule}
+                        onSave={handleSaveRule}
+                        onDelete={handleDeleteRule}
+                        onDraftChange={handleDraftChange}
+                      />
+                    ) : (
+                      <div className="flex h-full items-center justify-center text-xs text-[#78716C]">
+                        Select a response rule to edit.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        </main>
+      )}
+
+      <ProjectModal
+        open={projectModalOpen}
+        initial={editingProject}
+        onClose={() => setProjectModalOpen(false)}
+        onSave={handleSaveProject}
+      />
+
+      <EndpointModal
+        open={endpointModalOpen}
+        initial={editingEndpoint}
+        defaultFolder={defaultEndpointFolder}
+        existingFolders={existingFolders}
+        onClose={() => setEndpointModalOpen(false)}
+        onSave={handleSaveEndpoint}
+        onCreateFolder={handleCreateFolder}
+      />
+
+      <TryItModal
+        open={tryItOpen}
+        project={activeProject}
+        endpoint={activeEndpoint}
+        onClose={() => setTryItOpen(false)}
+      />
+
+      <ConfirmModal
+        open={Boolean(confirmDeactivateEp)}
+        title="Deactivate Endpoint?"
+        message={
+          confirmDeactivateEp
+            ? `Endpoint "${confirmDeactivateEp.method} ${confirmDeactivateEp.path}" will become inactive and return 404 until reactivated.`
+            : ''
+        }
+        confirmLabel="Deactivate"
+        cancelLabel="Cancel"
+        onClose={() => setConfirmDeactivateEp(null)}
+        onConfirm={async () => {
+          if (!confirmDeactivateEp) return;
+          await api.updateEndpoint(confirmDeactivateEp.id, { enabled: false });
+          await loadProjectData(activeProjectId);
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(confirmDeleteEp)}
+        title="Delete Endpoint?"
+        message={
+          confirmDeleteEp
+            ? `Endpoint "${confirmDeleteEp.name || confirmDeleteEp.path}" (${confirmDeleteEp.method} ${confirmDeleteEp.path}) and all of its response rules will be permanently deleted.`
+            : ''
+        }
+        confirmLabel="Delete Endpoint"
+        cancelLabel="Cancel"
+        onClose={() => setConfirmDeleteEp(null)}
+        onConfirm={async () => {
+          if (!confirmDeleteEp) return;
+          await api.deleteEndpoint(confirmDeleteEp.id);
+          if (activeEndpointId === confirmDeleteEp.id) setActiveEndpointId('');
+          await loadProjectData(activeProjectId);
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(confirmDeleteRule)}
+        title="Delete Response Rule?"
+        message={
+          confirmDeleteRule
+            ? `Response rule "${confirmDeleteRule.name}" (Status ${confirmDeleteRule.statusCode}) will be permanently deleted.`
+            : ''
+        }
+        confirmLabel="Delete Rule"
+        cancelLabel="Cancel"
+        onClose={() => setConfirmDeleteRule(null)}
+        onConfirm={async () => {
+          if (!confirmDeleteRule) return;
+          await api.deleteRule(confirmDeleteRule.id);
+          if (activeRuleId === confirmDeleteRule.id) setActiveRuleId('');
+          await loadRules(activeEndpointId);
+        }}
+      />
+      <InteractiveTour open={guideOpen} onClose={handleCloseGuide} />
+      <SettingsModal
+        open={settingsOpen}
+        activeProjectSlug={activeProject?.slug}
+        onClose={() => setSettingsOpen(false)}
+      />
+      <LoadingOverlay visible={autoSaving} label="Saving rule..." />
+    </div>
+  );
+}
+
+export default App;

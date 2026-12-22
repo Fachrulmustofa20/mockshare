@@ -56,3 +56,4 @@ jobs:
             release/*.AppImage
             release/*.deb
             release/*.tar.gz
+

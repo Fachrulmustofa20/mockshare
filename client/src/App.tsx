@@ -173,7 +173,12 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
     setTimeout(() => setCopiedUrl(false), 1800);
   };
 
-  const handleSaveProject = async (data: { name: string; slug: string; description: string }) => {
+  const handleSaveProject = async (data: {
+    name: string;
+    slug: string;
+    description: string;
+    passthroughUrl: string;
+  }) => {
     if (editingProject) {
       await api.updateProject(editingProject.id, data);
       await loadProjects();
@@ -229,6 +234,19 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
     }
     await api.updateEndpoint(ep.id, { enabled: true });
     await loadProjectData(activeProjectId);
+  };
+
+  const handleTogglePassthrough = async (ep: Endpoint) => {
+    const next = !ep.passthrough;
+    await api.updateEndpoint(ep.id, { passthrough: next });
+    await loadProjectData(activeProjectId);
+    if (next && activeProject && !activeProject.passthroughUrl) {
+      const settings = await api.getSettings().catch(() => null);
+      if (!settings?.defaultPassthroughUrl) {
+        setEditingProject(activeProject);
+        setProjectModalOpen(true);
+      }
+    }
   };
 
   const handleDeleteEndpoint = (ep: Endpoint) => {
@@ -440,8 +458,41 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
                   activeRule={activeRule}
                   shareableBaseUrl={shareableBaseUrl}
                   onToggleEnabled={() => handleToggleEndpoint(activeEndpoint)}
+                  onTogglePassthrough={() => handleTogglePassthrough(activeEndpoint)}
+                  onConfigureTargetUrl={() => {
+                    setEditingProject(activeProject);
+                    setProjectModalOpen(true);
+                  }}
                   onTestRequest={handleOpenTestRequest}
                 />
+
+                {activeEndpoint.passthrough && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#247BA0]/25 bg-[#247BA0]/8 px-6 py-2 text-xs text-[#50514F]">
+                    <div className="min-w-0 truncate">
+                      <span className="font-semibold text-[#247BA0]">Pass-through active:</span>{' '}
+                      {activeProject.passthroughUrl ? (
+                        <code className="font-mono text-[11px] text-[#50514F]">
+                          {activeProject.passthroughUrl}
+                          {activeEndpoint.path}
+                        </code>
+                      ) : (
+                        <span className="text-[#B8322F]">
+                          Target URL is not set yet. Set a Target URL on the project to forward requests.
+                        </span>
+                      )}
+                    </div>
+                    <Button
+                      variant="softBlue"
+                      size="xs"
+                      onClick={() => {
+                        setEditingProject(activeProject);
+                        setProjectModalOpen(true);
+                      }}
+                    >
+                      Configure Target URL
+                    </Button>
+                  </div>
+                )}
 
                 <div
                   ref={splitContainerRef}

@@ -125,6 +125,14 @@ export function EndpointListItem({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {endpoint.passthrough && (
+            <span
+              title="Pass-through proxy enabled"
+              className="rounded bg-[#247BA0]/12 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-[#247BA0] group-hover:hidden group-focus-within:hidden"
+            >
+              Proxy
+            </span>
+          )}
           {typeof endpoint.rulesCount === 'number' && (
             <span className="rounded bg-[#EBECEB] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[#50514F]/75 group-hover:hidden group-focus-within:hidden">
               {endpoint.rulesCount} {endpoint.rulesCount === 1 ? 'rule' : 'rules'}

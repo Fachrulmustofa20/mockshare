@@ -18,9 +18,17 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 export const api = {
   // Projects
   listProjects: () => request<Project[]>('/api/projects'),
-  createProject: (data: { name: string; slug?: string; description?: string }) =>
+  createProject: (data: {
+    name: string;
+    slug?: string;
+    description?: string;
+    passthroughUrl?: string;
+  }) =>
     request<Project>('/api/projects', { method: 'POST', body: JSON.stringify(data) }),
-  updateProject: (id: string, data: Partial<{ name: string; slug: string; description: string }>) =>
+  updateProject: (
+    id: string,
+    data: Partial<{ name: string; slug: string; description: string; passthroughUrl: string }>
+  ) =>
     request<Project>(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteProject: (id: string) =>
     request<{ deleted: boolean }>(`/api/projects/${id}`, { method: 'DELETE' }),
@@ -30,7 +38,14 @@ export const api = {
     request<Endpoint[]>(`/api/projects/${projectId}/endpoints`),
   createEndpoint: (
     projectId: string,
-    data: { folder?: string; method: HttpMethod; path: string; name?: string; enabled?: boolean }
+    data: {
+      folder?: string;
+      method: HttpMethod;
+      path: string;
+      name?: string;
+      enabled?: boolean;
+      passthrough?: boolean;
+    }
   ) =>
     request<Endpoint>(`/api/projects/${projectId}/endpoints`, {
       method: 'POST',
@@ -38,7 +53,14 @@ export const api = {
     }),
   updateEndpoint: (
     id: string,
-    data: Partial<{ folder: string; method: HttpMethod; path: string; name: string; enabled: boolean }>
+    data: Partial<{
+      folder: string;
+      method: HttpMethod;
+      path: string;
+      name: string;
+      enabled: boolean;
+      passthrough: boolean;
+    }>
   ) =>
     request<Endpoint>(`/api/endpoints/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteEndpoint: (id: string) =>
@@ -95,13 +117,25 @@ export const api = {
 
   // Settings
   getSettings: () =>
-    request<{ port: number; isDesktop: boolean; guideSeen: boolean }>('/api/settings'),
-  updateSettings: (data: { port?: number; guideSeen?: boolean }) =>
-    request<{ port: number; guideSeen: boolean; isDesktop: boolean; redirectUrl: string }>(
-      '/api/settings',
-      {
-        method: 'PUT',
-        body: JSON.stringify(data),
-      }
-    ),
+    request<{
+      port: number;
+      isDesktop: boolean;
+      guideSeen: boolean;
+      defaultPassthroughUrl: string;
+    }>('/api/settings'),
+  updateSettings: (data: {
+    port?: number;
+    guideSeen?: boolean;
+    defaultPassthroughUrl?: string;
+  }) =>
+    request<{
+      port: number;
+      guideSeen: boolean;
+      defaultPassthroughUrl: string;
+      isDesktop: boolean;
+      redirectUrl: string;
+    }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
 };

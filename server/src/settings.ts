@@ -5,6 +5,7 @@ import { dataDir } from './db.js';
 export interface AppSettings {
   port: number;
   guideSeen?: boolean;
+  defaultPassthroughUrl?: string;
 }
 
 const settingsPath = path.join(dataDir, 'settings.json');
@@ -20,12 +21,16 @@ export function readSettings(fallbackPort: number): AppSettings {
       return {
         port,
         guideSeen: Boolean(parsed.guideSeen),
+        defaultPassthroughUrl:
+          typeof parsed.defaultPassthroughUrl === 'string'
+            ? parsed.defaultPassthroughUrl.trim().replace(/\/+$/, '')
+            : '',
       };
     }
   } catch {
     // Fallback to default port
   }
-  return { port: fallbackPort, guideSeen: false };
+  return { port: fallbackPort, guideSeen: false, defaultPassthroughUrl: '' };
 }
 
 export function writeSettings(
@@ -39,11 +44,15 @@ export function writeSettings(
       : current.port;
   const guideSeen =
     typeof next.guideSeen === 'boolean' ? next.guideSeen : Boolean(current.guideSeen);
+  const defaultPassthroughUrl =
+    typeof next.defaultPassthroughUrl === 'string'
+      ? next.defaultPassthroughUrl.trim().replace(/\/+$/, '')
+      : current.defaultPassthroughUrl ?? '';
 
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
-  const merged: AppSettings = { port, guideSeen };
+  const merged: AppSettings = { port, guideSeen, defaultPassthroughUrl };
   fs.writeFileSync(settingsPath, JSON.stringify(merged, null, 2), 'utf-8');
 
   // Keep server/.env and client/vite.config.ts in sync when running in web workspace

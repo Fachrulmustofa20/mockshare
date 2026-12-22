@@ -33,6 +33,7 @@ db.exec(`
     name TEXT NOT NULL,
     slug TEXT NOT NULL UNIQUE,
     description TEXT NOT NULL DEFAULT '',
+    passthrough_url TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
   );
 
@@ -54,6 +55,7 @@ db.exec(`
     path TEXT NOT NULL,
     name TEXT NOT NULL DEFAULT '',
     enabled INTEGER NOT NULL DEFAULT 1,
+    passthrough INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
   );
@@ -109,6 +111,9 @@ const projectCols = db.prepare('PRAGMA table_info(projects)').all() as { name: s
 if (!projectCols.some((col) => col.name === 'owner_id')) {
   db.exec("ALTER TABLE projects ADD COLUMN owner_id TEXT NOT NULL DEFAULT '';");
 }
+if (!projectCols.some((col) => col.name === 'passthrough_url')) {
+  db.exec("ALTER TABLE projects ADD COLUMN passthrough_url TEXT NOT NULL DEFAULT '';");
+}
 db.exec('CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id);');
 
 const endpointCols = db.prepare('PRAGMA table_info(endpoints)').all() as { name: string }[];
@@ -117,6 +122,9 @@ if (!endpointCols.some((col) => col.name === 'folder')) {
 }
 if (!endpointCols.some((col) => col.name === 'position')) {
   db.exec('ALTER TABLE endpoints ADD COLUMN position INTEGER NOT NULL DEFAULT 0;');
+}
+if (!endpointCols.some((col) => col.name === 'passthrough')) {
+  db.exec('ALTER TABLE endpoints ADD COLUMN passthrough INTEGER NOT NULL DEFAULT 0;');
 }
 
 function safeJsonParse<T>(raw: string, fallback: T): T {
@@ -133,6 +141,7 @@ export function mapProject(row: Record<string, unknown>): Project {
     name: String(row.name),
     slug: String(row.slug),
     description: String(row.description ?? ''),
+    passthroughUrl: String(row.passthrough_url ?? ''),
     createdAt: String(row.created_at),
   };
 }
@@ -147,6 +156,7 @@ export function mapEndpoint(row: Record<string, unknown>): Endpoint {
     path: String(row.path),
     name: String(row.name ?? ''),
     enabled: Boolean(row.enabled),
+    passthrough: Boolean(row.passthrough),
     createdAt: String(row.created_at),
   };
 }

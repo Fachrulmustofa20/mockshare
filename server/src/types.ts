@@ -25,6 +25,7 @@ export interface Project {
   name: string;
   slug: string;
   description: string;
+  passthroughUrl: string;
   createdAt: string;
 }
 
@@ -37,6 +38,7 @@ export interface Endpoint {
   path: string;
   name: string;
   enabled: boolean;
+  passthrough: boolean;
   createdAt: string;
 }
 

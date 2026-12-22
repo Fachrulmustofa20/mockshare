@@ -8,17 +8,24 @@ interface ProjectModalProps {
   open: boolean;
   initial?: Project | null;
   onClose: () => void;
-  onSave: (data: { name: string; slug: string; description: string }) => Promise<void>;
+  onSave: (data: {
+    name: string;
+    slug: string;
+    description: string;
+    passthroughUrl: string;
+  }) => Promise<void>;
 }
 
 export function ProjectModal({ open, initial, onClose, onSave }: ProjectModalProps) {
   const nameId = useId();
   const slugId = useId();
   const descId = useId();
+  const targetUrlId = useId();
 
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [description, setDescription] = useState('');
+  const [passthroughUrl, setPassthroughUrl] = useState('');
   const [slugTouched, setSlugTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -28,6 +35,7 @@ export function ProjectModal({ open, initial, onClose, onSave }: ProjectModalPro
     setName(initial?.name ?? '');
     setSlug(initial?.slug ?? '');
     setDescription(initial?.description ?? '');
+    setPassthroughUrl(initial?.passthroughUrl ?? '');
     setSlugTouched(Boolean(initial));
     setError('');
   }, [open, initial]);
@@ -54,7 +62,12 @@ export function ProjectModal({ open, initial, onClose, onSave }: ProjectModalPro
     setSaving(true);
     setError('');
     try {
-      await onSave({ name: name.trim(), slug: slug.trim(), description: description.trim() });
+      await onSave({
+        name: name.trim(),
+        slug: slug.trim(),
+        description: description.trim(),
+        passthroughUrl: passthroughUrl.trim().replace(/\/+$/, ''),
+      });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save project');
@@ -117,6 +130,23 @@ export function ProjectModal({ open, initial, onClose, onSave }: ProjectModalPro
             <code className="rounded bg-[#F3F1EC] px-1 py-0.5 text-[#247BA0]">
               {window.location.origin}/m/{slug || 'slug'}
             </code>
+          </p>
+        </div>
+
+        <div>
+          <label htmlFor={targetUrlId} className="mb-1.5 block text-xs font-medium text-[#50514F]">
+            Pass-through Target URL (optional)
+          </label>
+          <Input
+            id={targetUrlId}
+            type="url"
+            value={passthroughUrl}
+            onChange={(e) => setPassthroughUrl(e.target.value)}
+            placeholder="https://api.staging.example.com"
+            className="w-full py-2 font-mono text-xs"
+          />
+          <p className="mt-1 text-[11px] text-[#50514F]/65">
+            Base URL used when an endpoint has Pass-through enabled.
           </p>
         </div>
 

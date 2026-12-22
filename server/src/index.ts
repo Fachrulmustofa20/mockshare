@@ -82,12 +82,13 @@ app.get('/api/settings', (c) => {
     port: activePort,
     isDesktop: process.env.MOCKSHARE_EMBEDDED === '1',
     guideSeen: Boolean(settings.guideSeen),
+    defaultPassthroughUrl: settings.defaultPassthroughUrl ?? '',
   });
 });
 
 app.put('/api/settings', async (c) => {
   const body = await c.req.json().catch(() => null);
-  const patch: { port?: number; guideSeen?: boolean } = {};
+  const patch: { port?: number; guideSeen?: boolean; defaultPassthroughUrl?: string } = {};
 
   if (body?.port !== undefined) {
     const nextPort = Number(body.port);
@@ -99,6 +100,10 @@ app.put('/api/settings', async (c) => {
 
   if (typeof body?.guideSeen === 'boolean') {
     patch.guideSeen = body.guideSeen;
+  }
+
+  if (typeof body?.defaultPassthroughUrl === 'string') {
+    patch.defaultPassthroughUrl = body.defaultPassthroughUrl.trim().replace(/\/+$/, '');
   }
 
   const saved = writeSettings(patch, activePort);
@@ -121,6 +126,7 @@ app.put('/api/settings', async (c) => {
   return c.json({
     port: saved.port,
     guideSeen: Boolean(saved.guideSeen),
+    defaultPassthroughUrl: saved.defaultPassthroughUrl ?? '',
     isDesktop,
     redirectUrl: `http://localhost:${saved.port}`,
   });
@@ -146,6 +152,8 @@ app.post('/api/projects', async (c) => {
   const name = body.name.trim();
   const slug = slugify(typeof body.slug === 'string' && body.slug.trim() ? body.slug : name);
   const description = typeof body.description === 'string' ? body.description.trim() : '';
+  const passthroughUrl =
+    typeof body.passthroughUrl === 'string' ? body.passthroughUrl.trim().replace(/\/+$/, '') : '';
   const createdAt = new Date().toISOString();
 
   const existing = db.prepare('SELECT id FROM projects WHERE slug = ?').get(slug);
@@ -154,8 +162,8 @@ app.post('/api/projects', async (c) => {
   }
 
   db.prepare(
-    'INSERT INTO projects (id, owner_id, name, slug, description, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(id, userId, name, slug, description, createdAt);
+    'INSERT INTO projects (id, owner_id, name, slug, description, passthrough_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run(id, userId, name, slug, description, passthroughUrl, createdAt);
 
   const created = db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as Record<
     string,
@@ -180,6 +188,10 @@ app.patch('/api/projects/:projectId', async (c) => {
       : String(existing.slug);
   const description =
     typeof body.description === 'string' ? body.description.trim() : String(existing.description ?? '');
+  const passthroughUrl =
+    typeof body.passthroughUrl === 'string'
+      ? body.passthroughUrl.trim().replace(/\/+$/, '')
+      : String(existing.passthrough_url ?? '');
 
   const conflict = db
     .prepare('SELECT id FROM projects WHERE slug = ? AND id != ?')
@@ -188,13 +200,9 @@ app.patch('/api/projects/:projectId', async (c) => {
     return c.json({ error: `Slug "${slug}" is already in use` }, 409);
   }
 
-  db.prepare('UPDATE projects SET name = ?, slug = ?, description = ? WHERE id = ? AND owner_id = ?').run(
-    name,
-    slug,
-    description,
-    projectId,
-    userId
-  );
+  db.prepare(
+    'UPDATE projects SET name = ?, slug = ?, description = ?, passthrough_url = ? WHERE id = ? AND owner_id = ?'
+  ).run(name, slug, description, passthroughUrl, projectId, userId);
 
   const updated = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as Record<
     string,
@@ -266,6 +274,7 @@ app.post('/api/projects/:projectId/endpoints', async (c) => {
   const normPath = normalizePath(body.path);
   const name = typeof body.name === 'string' ? body.name.trim() : `${method} ${normPath}`;
   const enabled = body.enabled === false ? 0 : 1;
+  const passthrough = body.passthrough === true ? 1 : 0;
   const now = new Date().toISOString();
 
   const maxPosRow = db
@@ -274,8 +283,8 @@ app.post('/api/projects/:projectId/endpoints', async (c) => {
   const position = maxPosRow.maxPos + 1;
 
   db.prepare(
-    'INSERT INTO endpoints (id, project_id, folder, position, method, path, name, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(epId, projectId, folder, position, method, normPath, name, enabled, now);
+    'INSERT INTO endpoints (id, project_id, folder, position, method, path, name, enabled, passthrough, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(epId, projectId, folder, position, method, normPath, name, enabled, passthrough, now);
 
   if (folder) {
     db.prepare(
@@ -332,10 +341,16 @@ app.patch('/api/endpoints/:endpointId', async (c) => {
   const name = typeof body.name === 'string' ? body.name.trim() : String(existing.name);
   const enabled =
     typeof body.enabled === 'boolean' ? (body.enabled ? 1 : 0) : Number(existing.enabled);
+  const passthrough =
+    typeof body.passthrough === 'boolean'
+      ? body.passthrough
+        ? 1
+        : 0
+      : Number(existing.passthrough ?? 0);
 
   db.prepare(
-    'UPDATE endpoints SET folder = ?, method = ?, path = ?, name = ?, enabled = ? WHERE id = ?'
-  ).run(folder, method, epPath, name, enabled, endpointId);
+    'UPDATE endpoints SET folder = ?, method = ?, path = ?, name = ?, enabled = ?, passthrough = ? WHERE id = ?'
+  ).run(folder, method, epPath, name, enabled, passthrough, endpointId);
 
   if (folder) {
     db.prepare(
@@ -702,6 +717,94 @@ app.get('/api/projects/:projectId/logs/stream', (c) => {
   });
 });
 
+async function forwardPassthroughRequest(params: {
+  baseTarget: string;
+  mockPath: string;
+  search: string;
+  method: string;
+  requestHeaders: Record<string, string>;
+  rawBody: string;
+  labelPrefix: string;
+}): Promise<{
+  matched: boolean;
+  ruleName: string;
+  statusCode: number;
+  responseHeaders: Record<string, string>;
+  responseBody: string;
+  targetUrl: string;
+}> {
+  const targetUrl = `${params.baseTarget}${params.mockPath}${params.search}`;
+  const forwardHeaders = new Headers();
+  for (const [k, v] of Object.entries(params.requestHeaders)) {
+    const lower = k.toLowerCase();
+    if (
+      lower === 'host' ||
+      lower === 'connection' ||
+      lower === 'content-length' ||
+      lower === 'transfer-encoding' ||
+      lower === 'accept-encoding'
+    ) {
+      continue;
+    }
+    try {
+      forwardHeaders.set(k, v);
+    } catch {
+      // Skip invalid headers
+    }
+  }
+
+  try {
+    const upstreamRes = await fetch(targetUrl, {
+      method: params.method,
+      headers: forwardHeaders,
+      body: params.method === 'GET' || params.method === 'HEAD' ? undefined : params.rawBody,
+    });
+
+    const upstreamHeaders: Record<string, string> = {};
+    upstreamRes.headers.forEach((v, k) => {
+      const lower = k.toLowerCase();
+      if (
+        lower === 'content-encoding' ||
+        lower === 'content-length' ||
+        lower === 'transfer-encoding'
+      ) {
+        return;
+      }
+      upstreamHeaders[k] = v;
+    });
+
+    const statusCode = upstreamRes.status;
+    const responseBody =
+      statusCode === 204 || statusCode === 304 ? '' : await upstreamRes.text();
+
+    return {
+      matched: true,
+      ruleName: `${params.labelPrefix} -> ${targetUrl}`,
+      statusCode,
+      responseHeaders: upstreamHeaders,
+      responseBody,
+      targetUrl,
+    };
+  } catch (err) {
+    return {
+      matched: false,
+      ruleName: `${params.labelPrefix} Failed -> ${targetUrl}`,
+      statusCode: 502,
+      responseHeaders: { 'Content-Type': 'application/json' },
+      responseBody: JSON.stringify(
+        {
+          error: 'PASSTHROUGH_FAILED',
+          message: err instanceof Error ? err.message : 'Upstream request failed',
+          targetUrl,
+        },
+        null,
+        2
+      ),
+      targetUrl,
+    };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Mock Engine: /m/:slug and /m/:slug/*
 // ---------------------------------------------------------------------------
@@ -760,40 +863,93 @@ async function handleMockRequest(c: import('hono').Context) {
   let simulatedDelayMs = 0;
   let matched = false;
 
+  let passthroughTargetUrl: string | null = null;
+  const globalSettings = readSettings(activePort);
+  const defaultTargetBase = (globalSettings.defaultPassthroughUrl ?? '').trim().replace(/\/+$/, '');
+
   if (matchedEndpoint) {
-    const ruleRows = db
-      .prepare('SELECT * FROM response_rules WHERE endpoint_id = ? ORDER BY is_default ASC, priority ASC')
-      .all(matchedEndpoint.id) as Record<string, unknown>[];
-    const rules = ruleRows.map(mapRule);
-
-    const matchedRule = selectMatchingRule(rules, {
-      headers: requestHeaders,
-      query: requestQuery,
-      rawBody,
-    });
-
-    if (matchedRule) {
-      matched = true;
-      matchedRuleId = matchedRule.id;
-      matchedRuleName = matchedRule.name;
-      statusCode = matchedRule.statusCode;
-      responseHeaders = { ...matchedRule.responseHeaders };
-      responseBody = matchedRule.responseBody;
-
-      if (matchedRule.delayEnabled && matchedRule.delayMs > 0) {
-        simulatedDelayMs = matchedRule.delayMs;
-        await new Promise((resolve) => setTimeout(resolve, simulatedDelayMs));
+    if (matchedEndpoint.passthrough) {
+      const baseTarget =
+        project.passthroughUrl.trim().replace(/\/+$/, '') || defaultTargetBase;
+      if (!baseTarget || !/^https?:\/\//i.test(baseTarget)) {
+        statusCode = 502;
+        responseBody = JSON.stringify(
+          {
+            error: 'PASSTHROUGH_URL_MISSING',
+            message:
+              'Pass-through is enabled for this endpoint, but no valid Target URL (http/https) is configured on the project or in Settings.',
+          },
+          null,
+          2
+        );
+      } else {
+        const result = await forwardPassthroughRequest({
+          baseTarget,
+          mockPath,
+          search: urlObj.search,
+          method,
+          requestHeaders,
+          rawBody,
+          labelPrefix: 'Pass-through',
+        });
+        matched = result.matched;
+        matchedRuleName = result.ruleName;
+        statusCode = result.statusCode;
+        responseHeaders = result.responseHeaders;
+        responseBody = result.responseBody;
+        passthroughTargetUrl = result.targetUrl;
       }
     } else {
-      responseBody = JSON.stringify(
-        {
-          error: 'NO_MATCHING_RULE',
-          message: `Endpoint ${matchedEndpoint.method} ${matchedEndpoint.path} matched, but none of its response rules matched the request.`,
-        },
-        null,
-        2
-      );
+      const ruleRows = db
+        .prepare('SELECT * FROM response_rules WHERE endpoint_id = ? ORDER BY is_default ASC, priority ASC')
+        .all(matchedEndpoint.id) as Record<string, unknown>[];
+      const rules = ruleRows.map(mapRule);
+
+      const matchedRule = selectMatchingRule(rules, {
+        headers: requestHeaders,
+        query: requestQuery,
+        rawBody,
+      });
+
+      if (matchedRule) {
+        matched = true;
+        matchedRuleId = matchedRule.id;
+        matchedRuleName = matchedRule.name;
+        statusCode = matchedRule.statusCode;
+        responseHeaders = { ...matchedRule.responseHeaders };
+        responseBody = matchedRule.responseBody;
+
+        if (matchedRule.delayEnabled && matchedRule.delayMs > 0) {
+          simulatedDelayMs = matchedRule.delayMs;
+          await new Promise((resolve) => setTimeout(resolve, simulatedDelayMs));
+        }
+      } else {
+        responseBody = JSON.stringify(
+          {
+            error: 'NO_MATCHING_RULE',
+            message: `Endpoint ${matchedEndpoint.method} ${matchedEndpoint.path} matched, but none of its response rules matched the request.`,
+          },
+          null,
+          2
+        );
+      }
     }
+  } else if (defaultTargetBase && /^https?:\/\//i.test(defaultTargetBase)) {
+    const result = await forwardPassthroughRequest({
+      baseTarget: defaultTargetBase,
+      mockPath,
+      search: urlObj.search,
+      method,
+      requestHeaders,
+      rawBody,
+      labelPrefix: 'Default Pass-through',
+    });
+    matched = result.matched;
+    matchedRuleName = result.ruleName;
+    statusCode = result.statusCode;
+    responseHeaders = result.responseHeaders;
+    responseBody = result.responseBody;
+    passthroughTargetUrl = result.targetUrl;
   }
 
   const durationMs = Date.now() - startTime;
@@ -848,6 +1004,9 @@ async function handleMockRequest(c: import('hono').Context) {
   headers.set('X-MockShare-Project', project.slug);
   if (matchedRuleName) {
     headers.set('X-MockShare-Rule', matchedRuleName);
+  }
+  if (passthroughTargetUrl) {
+    headers.set('X-MockShare-Passthrough', passthroughTargetUrl);
   }
 
   // Status codes like 204/304 cannot have a body

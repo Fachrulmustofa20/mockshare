@@ -1,4 +1,4 @@
-import { Check, Copy, Play, Terminal } from 'lucide-react';
+import { ArrowRightLeft, Check, Copy, Play, Terminal } from 'lucide-react';
 import { useState } from 'react';
 import type { Endpoint, Project, ResponseRule } from '../types';
 import { MethodBadge } from './MethodBadge';
@@ -10,6 +10,8 @@ interface EndpointHeaderProps {
   activeRule: ResponseRule | null;
   shareableBaseUrl: string;
   onToggleEnabled: () => void;
+  onTogglePassthrough: () => void;
+  onConfigureTargetUrl: () => void;
   onTestRequest: () => void;
 }
 
@@ -19,6 +21,8 @@ export function EndpointHeader({
   activeRule,
   shareableBaseUrl,
   onToggleEnabled,
+  onTogglePassthrough,
+  onConfigureTargetUrl,
   onTestRequest,
 }: EndpointHeaderProps) {
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -78,6 +82,30 @@ export function EndpointHeader({
       </div>
 
       <div className="flex items-center gap-2.5">
+        <label
+          className={`flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+            endpoint.passthrough
+              ? 'border-[#247BA0]/45 bg-[#247BA0]/10 text-[#247BA0]'
+              : 'border-[#E0E1DF] bg-white text-[#50514F]'
+          }`}
+          title="Forward matching requests to Project Target URL"
+        >
+          <input
+            type="checkbox"
+            checked={endpoint.passthrough}
+            onChange={onTogglePassthrough}
+            className="h-3.5 w-3.5 rounded border-[#E0E1DF] accent-[#247BA0]"
+          />
+          <ArrowRightLeft className="h-3 w-3" />
+          Pass-through
+        </label>
+
+        {endpoint.passthrough && !project.passthroughUrl && (
+          <Button variant="softBlue" size="xs" onClick={onConfigureTargetUrl}>
+            Set Target URL
+          </Button>
+        )}
+
         <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E0E1DF] bg-white px-2.5 py-1 text-xs font-medium text-[#50514F]">
           <input
             type="checkbox"

@@ -1,4 +1,4 @@
-import { Loader2, Server } from 'lucide-react';
+import { ArrowRightLeft, Loader2, Server } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { api } from '../api';
 import { Button } from './ui/Button';
@@ -13,7 +13,9 @@ interface SettingsModalProps {
 
 export function SettingsModal({ open, activeProjectSlug, onClose }: SettingsModalProps) {
   const portId = useId();
+  const passthroughId = useId();
   const [portInput, setPortInput] = useState('4783');
+  const [defaultPassthroughUrl, setDefaultPassthroughUrl] = useState('');
   const [currentPort, setCurrentPort] = useState<number>(4783);
   const [isDesktop, setIsDesktop] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -31,6 +33,7 @@ export function SettingsModal({ open, activeProjectSlug, onClose }: SettingsModa
       .then((res) => {
         setPortInput(String(res.port));
         setCurrentPort(res.port);
+        setDefaultPassthroughUrl(res.defaultPassthroughUrl ?? '');
         setIsDesktop(res.isDesktop);
       })
       .catch((err) => {
@@ -47,12 +50,31 @@ export function SettingsModal({ open, activeProjectSlug, onClose }: SettingsModa
       return;
     }
 
+    const trimmedUrl = defaultPassthroughUrl.trim().replace(/\/+$/, '');
+    if (trimmedUrl && !/^https?:\/\//i.test(trimmedUrl)) {
+      setError('Default Pass-through URL must start with http:// or https://');
+      return;
+    }
+
     setSaving(true);
     setError('');
     setNotice('');
     try {
-      const res = await api.updateSettings({ port: parsed, guideSeen: true });
+      const portChanged = parsed !== currentPort;
+      const res = await api.updateSettings({
+        port: parsed,
+        defaultPassthroughUrl: trimmedUrl,
+        guideSeen: true,
+      });
       setCurrentPort(res.port);
+
+      if (!portChanged) {
+        setNotice('Settings saved.');
+        setTimeout(() => {
+          onClose();
+        }, 450);
+        return;
+      }
 
       if (res.isDesktop) {
         setNotice(`Port updated to ${res.port}. Reloading desktop app...`);
@@ -73,7 +95,7 @@ export function SettingsModal({ open, activeProjectSlug, onClose }: SettingsModa
         }, 600);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update port');
+      setError(err instanceof Error ? err.message : 'Failed to update settings');
     } finally {
       setSaving(false);
     }
@@ -82,7 +104,7 @@ export function SettingsModal({ open, activeProjectSlug, onClose }: SettingsModa
   const previewPort = Number(portInput) || currentPort;
 
   return (
-    <ModalDialog open={open} title="Server Port Settings" onClose={onClose} maxWidthClass="max-w-md">
+    <ModalDialog open={open} title="App Settings" onClose={onClose} maxWidthClass="max-w-md">
       <form onSubmit={handleSubmit} className="space-y-4 p-6">
         <div className="flex items-center justify-between rounded-xl border border-[#E0E1DF] bg-[#FAF9F6] px-3.5 py-2.5">
           <div className="flex items-center gap-2">
@@ -126,6 +148,29 @@ export function SettingsModal({ open, activeProjectSlug, onClose }: SettingsModa
             <code className="rounded bg-[#F3F1EC] px-1.5 py-0.5 text-[#247BA0]">
               http://localhost:{previewPort}/m/{activeProjectSlug || 'project'}
             </code>
+          </p>
+        </div>
+
+        <div className="border-t border-[#EFECE6] pt-4">
+          <label
+            htmlFor={passthroughId}
+            className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[#50514F]"
+          >
+            <ArrowRightLeft className="h-3.5 w-3.5 text-[#247BA0]" />
+            Default Pass-through URL (optional)
+          </label>
+          <Input
+            id={passthroughId}
+            type="url"
+            disabled={loading || saving}
+            value={defaultPassthroughUrl}
+            onChange={(e) => setDefaultPassthroughUrl(e.target.value)}
+            placeholder="https://api.staging.example.com"
+            className="w-full py-2 font-mono text-xs"
+          />
+          <p className="mt-1.5 text-[11px] leading-relaxed text-[#50514F]/70">
+            Requests that do not match any mapped endpoint (and Pass-through endpoints without a
+            project URL) will automatically pass through here.
           </p>
         </div>
 

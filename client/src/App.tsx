@@ -466,72 +466,85 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
                   onTestRequest={handleOpenTestRequest}
                 />
 
-                {activeEndpoint.passthrough && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#247BA0]/25 bg-[#247BA0]/8 px-6 py-2 text-xs text-[#50514F]">
-                    <div className="min-w-0 truncate">
-                      <span className="font-semibold text-[#247BA0]">Pass-through active:</span>{' '}
-                      {activeProject.passthroughUrl ? (
-                        <code className="font-mono text-[11px] text-[#50514F]">
-                          {activeProject.passthroughUrl}
-                          {activeEndpoint.path}
-                        </code>
+                {activeEndpoint.passthrough ? (
+                  <div className="flex flex-1 flex-col items-center justify-center bg-[#FAF9F6] p-8 text-center">
+                    <div className="max-w-md rounded-2xl border border-[#247BA0]/25 bg-white p-6 shadow-xs">
+                      <span className="inline-block rounded-md bg-[#247BA0]/12 px-2.5 py-1 font-mono text-[11px] font-semibold uppercase tracking-wide text-[#247BA0]">
+                        Pass-through Active
+                      </span>
+                      <h3 className="mt-3 text-sm font-semibold text-[#50514F]">
+                        Forwarding directly from client
+                      </h3>
+                      <p className="mt-1.5 text-xs leading-relaxed text-[#50514F]/75">
+                        All incoming request headers, query parameters, and body from the client
+                        are forwarded as-is to the target URL below.
+                      </p>
+                      <div className="mt-4 rounded-lg border border-[#E0E1DF] bg-[#F5F5F4] px-3 py-2 font-mono text-xs text-[#247BA0] [overflow-wrap:anywhere]">
+                        {activeProject.passthroughUrl
+                          ? `${activeProject.passthroughUrl}${activeEndpoint.path}`
+                          : 'Using Default Pass-through URL from Settings (or set Project Target URL)'}
+                      </div>
+                      <div className="mt-4 flex justify-center gap-2">
+                        <Button
+                          variant="softBlue"
+                          size="sm"
+                          onClick={() => {
+                            setEditingProject(activeProject);
+                            setProjectModalOpen(true);
+                          }}
+                        >
+                          Configure Project URL
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setSettingsOpen(true)}
+                        >
+                          Default Settings
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    ref={splitContainerRef}
+                    className="flex flex-1 flex-col overflow-hidden lg:flex-row"
+                  >
+                    <div
+                      style={{ '--rules-width': `${rulesWidthPct}%` } as React.CSSProperties}
+                      className="max-h-64 shrink-0 overflow-hidden lg:max-h-none lg:w-[var(--rules-width)]"
+                    >
+                      <RulesList
+                        rules={rules}
+                        activeRuleId={activeRuleId}
+                        onSelect={setActiveRuleId}
+                        onAdd={handleAddRule}
+                      />
+                    </div>
+
+                    <ResizeHandle
+                      containerRef={splitContainerRef}
+                      minPct={22}
+                      maxPct={60}
+                      onResize={setRulesWidthPct}
+                    />
+
+                    <div className="min-w-0 flex-1 overflow-hidden">
+                      {activeRule ? (
+                        <RuleEditor
+                          rule={activeRule}
+                          onSave={handleSaveRule}
+                          onDelete={handleDeleteRule}
+                          onDraftChange={handleDraftChange}
+                        />
                       ) : (
-                        <span className="text-[#B8322F]">
-                          Target URL is not set yet. Set a Target URL on the project to forward requests.
-                        </span>
+                        <div className="flex h-full items-center justify-center text-xs text-[#78716C]">
+                          Select a response rule to edit.
+                        </div>
                       )}
                     </div>
-                    <Button
-                      variant="softBlue"
-                      size="xs"
-                      onClick={() => {
-                        setEditingProject(activeProject);
-                        setProjectModalOpen(true);
-                      }}
-                    >
-                      Configure Target URL
-                    </Button>
                   </div>
                 )}
-
-                <div
-                  ref={splitContainerRef}
-                  className="flex flex-1 flex-col overflow-hidden lg:flex-row"
-                >
-                  <div
-                    style={{ '--rules-width': `${rulesWidthPct}%` } as React.CSSProperties}
-                    className="max-h-64 shrink-0 overflow-hidden lg:max-h-none lg:w-[var(--rules-width)]"
-                  >
-                    <RulesList
-                      rules={rules}
-                      activeRuleId={activeRuleId}
-                      onSelect={setActiveRuleId}
-                      onAdd={handleAddRule}
-                    />
-                  </div>
-
-                  <ResizeHandle
-                    containerRef={splitContainerRef}
-                    minPct={22}
-                    maxPct={60}
-                    onResize={setRulesWidthPct}
-                  />
-
-                  <div className="min-w-0 flex-1 overflow-hidden">
-                    {activeRule ? (
-                      <RuleEditor
-                        rule={activeRule}
-                        onSave={handleSaveRule}
-                        onDelete={handleDeleteRule}
-                        onDraftChange={handleDraftChange}
-                      />
-                    ) : (
-                      <div className="flex h-full items-center justify-center text-xs text-[#78716C]">
-                        Select a response rule to edit.
-                      </div>
-                    )}
-                  </div>
-                </div>
               </div>
             )}
           </section>

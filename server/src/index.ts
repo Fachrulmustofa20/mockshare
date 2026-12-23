@@ -5,7 +5,10 @@ import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { db, mapEndpoint, mapLog, mapProject, mapRule, seedDemoProjectForUser } from './db.js';
 import { localWorkspaceMiddleware } from './auth.js';
 import { findBestMatchingEndpoint, normalizePath, selectMatchingRule } from './matcher.js';
@@ -717,13 +720,41 @@ app.get('/api/projects/:projectId/logs/stream', (c) => {
   });
 });
 
+function decompressBodyIfNeeded(
+  buffer: Buffer,
+  contentEncoding?: string
+): { buffer: Buffer; decompressed: boolean } {
+  const enc = (contentEncoding ?? '').toLowerCase().trim();
+  if (!enc || buffer.byteLength === 0) {
+    return { buffer, decompressed: false };
+  }
+  try {
+    if (enc === 'gzip' || enc === 'x-gzip') {
+      return { buffer: zlib.gunzipSync(buffer), decompressed: true };
+    }
+    if (enc === 'deflate') {
+      try {
+        return { buffer: zlib.inflateSync(buffer), decompressed: true };
+      } catch {
+        return { buffer: zlib.inflateRawSync(buffer), decompressed: true };
+      }
+    }
+    if (enc === 'br') {
+      return { buffer: zlib.brotliDecompressSync(buffer), decompressed: true };
+    }
+  } catch {
+    // Fallback to raw buffer if decompression fails
+  }
+  return { buffer, decompressed: false };
+}
+
 async function forwardPassthroughRequest(params: {
   baseTarget: string;
   mockPath: string;
   search: string;
   method: string;
   requestHeaders: Record<string, string>;
-  rawBody: string;
+  rawBodyBuffer: ArrayBuffer | null;
   labelPrefix: string;
 }): Promise<{
   matched: boolean;
@@ -731,60 +762,14 @@ async function forwardPassthroughRequest(params: {
   statusCode: number;
   responseHeaders: Record<string, string>;
   responseBody: string;
+  responseBodyBuffer: Buffer | null;
   targetUrl: string;
 }> {
   const targetUrl = `${params.baseTarget}${params.mockPath}${params.search}`;
-  const forwardHeaders = new Headers();
-  for (const [k, v] of Object.entries(params.requestHeaders)) {
-    const lower = k.toLowerCase();
-    if (
-      lower === 'host' ||
-      lower === 'connection' ||
-      lower === 'content-length' ||
-      lower === 'transfer-encoding' ||
-      lower === 'accept-encoding'
-    ) {
-      continue;
-    }
-    try {
-      forwardHeaders.set(k, v);
-    } catch {
-      // Skip invalid headers
-    }
-  }
 
+  let parsedUrl: URL;
   try {
-    const upstreamRes = await fetch(targetUrl, {
-      method: params.method,
-      headers: forwardHeaders,
-      body: params.method === 'GET' || params.method === 'HEAD' ? undefined : params.rawBody,
-    });
-
-    const upstreamHeaders: Record<string, string> = {};
-    upstreamRes.headers.forEach((v, k) => {
-      const lower = k.toLowerCase();
-      if (
-        lower === 'content-encoding' ||
-        lower === 'content-length' ||
-        lower === 'transfer-encoding'
-      ) {
-        return;
-      }
-      upstreamHeaders[k] = v;
-    });
-
-    const statusCode = upstreamRes.status;
-    const responseBody =
-      statusCode === 204 || statusCode === 304 ? '' : await upstreamRes.text();
-
-    return {
-      matched: true,
-      ruleName: `${params.labelPrefix} -> ${targetUrl}`,
-      statusCode,
-      responseHeaders: upstreamHeaders,
-      responseBody,
-      targetUrl,
-    };
+    parsedUrl = new URL(targetUrl);
   } catch (err) {
     return {
       matched: false,
@@ -793,16 +778,164 @@ async function forwardPassthroughRequest(params: {
       responseHeaders: { 'Content-Type': 'application/json' },
       responseBody: JSON.stringify(
         {
-          error: 'PASSTHROUGH_FAILED',
-          message: err instanceof Error ? err.message : 'Upstream request failed',
+          error: 'PASSTHROUGH_INVALID_URL',
+          message: err instanceof Error ? err.message : 'Invalid target URL',
           targetUrl,
         },
         null,
         2
       ),
+      responseBodyBuffer: null,
       targetUrl,
     };
   }
+
+  const forwardHeaders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(params.requestHeaders)) {
+    const lower = k.toLowerCase();
+    if (
+      lower === 'host' ||
+      lower === 'connection' ||
+      lower === 'keep-alive' ||
+      lower === 'proxy-authenticate' ||
+      lower === 'proxy-authorization' ||
+      lower === 'te' ||
+      lower === 'trailers' ||
+      lower === 'content-length' ||
+      lower === 'transfer-encoding' ||
+      lower === 'upgrade' ||
+      lower === 'expect' ||
+      lower === 'accept-encoding'
+    ) {
+      continue;
+    }
+    forwardHeaders[k] = v;
+  }
+
+  const hasBody =
+    params.method !== 'GET' &&
+    params.method !== 'HEAD' &&
+    params.rawBodyBuffer !== null &&
+    params.rawBodyBuffer.byteLength > 0;
+  const bodyBuffer = hasBody && params.rawBodyBuffer ? Buffer.from(params.rawBodyBuffer) : null;
+  if (bodyBuffer) {
+    forwardHeaders['content-length'] = String(bodyBuffer.byteLength);
+  }
+
+  const isHttps = parsedUrl.protocol === 'https:';
+  const client = isHttps ? https : http;
+
+  return new Promise((resolve) => {
+    const req = client.request(
+      {
+        protocol: parsedUrl.protocol,
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port ? Number(parsedUrl.port) : isHttps ? 443 : 80,
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method: params.method,
+        headers: forwardHeaders,
+        timeout: 60000,
+        ...(isHttps ? { rejectUnauthorized: false } : {}),
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer | string) => {
+          chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+        });
+
+        res.on('end', () => {
+          const statusCode = res.statusCode ?? 502;
+          const rawResBuffer = Buffer.concat(chunks);
+          const rawEncoding = res.headers['content-encoding'];
+          const encodingStr = Array.isArray(rawEncoding) ? rawEncoding[0] : rawEncoding;
+          const { buffer: finalBuffer, decompressed } = decompressBodyIfNeeded(
+            rawResBuffer,
+            encodingStr
+          );
+
+          const upstreamHeaders: Record<string, string> = {};
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (v === undefined) continue;
+            const lower = k.toLowerCase();
+            if (
+              lower === 'connection' ||
+              lower === 'keep-alive' ||
+              lower === 'content-length' ||
+              lower === 'transfer-encoding' ||
+              (decompressed && lower === 'content-encoding')
+            ) {
+              continue;
+            }
+            upstreamHeaders[k] = Array.isArray(v) ? v.join(', ') : v;
+          }
+
+          const isNoBody = statusCode === 204 || statusCode === 304;
+          const responseBodyBuffer = isNoBody ? null : finalBuffer;
+          const responseBody = isNoBody ? '' : finalBuffer.toString('utf-8');
+
+          resolve({
+            matched: true,
+            ruleName: `${params.labelPrefix} -> ${targetUrl}`,
+            statusCode,
+            responseHeaders: upstreamHeaders,
+            responseBody,
+            responseBodyBuffer,
+            targetUrl,
+          });
+        });
+
+        res.on('error', (err) => {
+          resolve({
+            matched: false,
+            ruleName: `${params.labelPrefix} Failed -> ${targetUrl}`,
+            statusCode: 502,
+            responseHeaders: { 'Content-Type': 'application/json' },
+            responseBody: JSON.stringify(
+              {
+                error: 'PASSTHROUGH_FAILED',
+                message: err instanceof Error ? err.message : 'Upstream response error',
+                targetUrl,
+              },
+              null,
+              2
+            ),
+            responseBodyBuffer: null,
+            targetUrl,
+          });
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Upstream request timed out after 60000ms'));
+    });
+
+    req.on('error', (err: NodeJS.ErrnoException) => {
+      resolve({
+        matched: false,
+        ruleName: `${params.labelPrefix} Failed -> ${targetUrl}`,
+        statusCode: 502,
+        responseHeaders: { 'Content-Type': 'application/json' },
+        responseBody: JSON.stringify(
+          {
+            error: 'PASSTHROUGH_FAILED',
+            code: err.code ?? undefined,
+            message: err.message || 'Upstream request failed',
+            targetUrl,
+          },
+          null,
+          2
+        ),
+        responseBodyBuffer: null,
+        targetUrl,
+      });
+    });
+
+    if (bodyBuffer) {
+      req.write(bodyBuffer);
+    }
+    req.end();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -838,8 +971,11 @@ async function handleMockRequest(c: import('hono').Context) {
     requestQuery[key] = value;
   });
 
-  const rawBody =
-    method === 'GET' || method === 'HEAD' ? '' : await c.req.text().catch(() => '');
+  const rawBodyBuffer =
+    method === 'GET' || method === 'HEAD'
+      ? null
+      : await c.req.arrayBuffer().catch(() => null);
+  const rawBody = rawBodyBuffer ? new TextDecoder().decode(rawBodyBuffer) : '';
 
   const endpointRows = db
     .prepare('SELECT * FROM endpoints WHERE project_id = ?')
@@ -858,6 +994,7 @@ async function handleMockRequest(c: import('hono').Context) {
     null,
     2
   );
+  let responseBodyBuffer: Buffer | null = null;
   let matchedRuleId: string | null = null;
   let matchedRuleName: string | null = null;
   let simulatedDelayMs = 0;
@@ -889,7 +1026,7 @@ async function handleMockRequest(c: import('hono').Context) {
           search: urlObj.search,
           method,
           requestHeaders,
-          rawBody,
+          rawBodyBuffer,
           labelPrefix: 'Pass-through',
         });
         matched = result.matched;
@@ -897,6 +1034,7 @@ async function handleMockRequest(c: import('hono').Context) {
         statusCode = result.statusCode;
         responseHeaders = result.responseHeaders;
         responseBody = result.responseBody;
+        responseBodyBuffer = result.responseBodyBuffer;
         passthroughTargetUrl = result.targetUrl;
       }
     } else {
@@ -941,7 +1079,7 @@ async function handleMockRequest(c: import('hono').Context) {
       search: urlObj.search,
       method,
       requestHeaders,
-      rawBody,
+      rawBodyBuffer,
       labelPrefix: 'Default Pass-through',
     });
     matched = result.matched;
@@ -1014,7 +1152,10 @@ async function handleMockRequest(c: import('hono').Context) {
     return new Response(null, { status: statusCode, headers });
   }
 
-  return new Response(responseBody, { status: statusCode, headers });
+  return new Response(
+    responseBodyBuffer ? new Uint8Array(responseBodyBuffer) : responseBody,
+    { status: statusCode, headers }
+  );
 }
 
 app.all('/m/:slug', handleMockRequest);

@@ -14,7 +14,7 @@
     "start": "npm --prefix server run start",
     "bundle:server": "npm --prefix server exec -- esbuild server/src/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:node:sqlite",
     "mac:dev": "npm run build && npm run bundle:server && electron .",
-    "mac:build": "npm run build && npm run bundle:server && node scripts/mac-build.mjs",
+    "mac:build": "npm run build && npm run bundle:server && electron-builder --mac --publish never",
     "win:build": "npm run build && npm run bundle:server && electron-builder --win --publish never",
     "linux:build": "npm run build && npm run bundle:server && electron-builder --linux --publish never"
   },

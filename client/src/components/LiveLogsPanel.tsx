@@ -1,8 +1,27 @@
 import { useEffect, useState } from 'react';
-import { Activity, Pause, Play, Trash2 } from 'lucide-react';
+import { Activity, ArrowUpRight, Layers, Pause, Play, Trash2 } from 'lucide-react';
 import type { RequestLog } from '../types';
 import { MethodBadge } from './MethodBadge';
 import { Button } from './ui/Button';
+
+function isPassthroughLog(log: RequestLog): boolean {
+  const name = log.ruleName ?? '';
+  return name.startsWith('Pass-through') || name.startsWith('Default Pass-through');
+}
+
+function ModeBadge({ isPassthrough }: { isPassthrough: boolean }) {
+  return isPassthrough ? (
+    <span className="inline-flex shrink-0 items-center gap-1 rounded bg-[#247BA0]/12 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#247BA0]">
+      <ArrowUpRight className="h-2.5 w-2.5" />
+      Pass-through
+    </span>
+  ) : (
+    <span className="inline-flex shrink-0 items-center gap-1 rounded bg-[#50514F]/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#50514F]">
+      <Layers className="h-2.5 w-2.5" />
+      Mock
+    </span>
+  );
+}
 
 interface LiveLogsPanelProps {
   projectId: string;
@@ -90,6 +109,7 @@ export function LiveLogsPanel({ projectId, initialLogs, onClearLogs }: LiveLogsP
           <div className="overflow-y-auto border-b border-[#EFECE6] lg:col-span-5 lg:border-b-0 lg:border-r">
             {logs.map((log) => {
               const active = selectedLog?.id === log.id;
+              const passthrough = isPassthroughLog(log);
               const statusColor =
                 log.responseStatus >= 500
                   ? 'text-[#F25F5C]'
@@ -112,11 +132,16 @@ export function LiveLogsPanel({ projectId, initialLogs, onClearLogs }: LiveLogsP
                       <span className="truncate font-mono text-xs text-[#1C1917]">{log.fullUrl}</span>
                     </div>
                     <div className="mt-1 flex items-center gap-2 text-[11px] text-[#78716C]">
+                      <ModeBadge isPassthrough={passthrough} />
                       <span className="truncate">
-                        {log.matched ? log.ruleName ?? 'Matched' : 'Unmatched (404)'}
+                        {log.matched
+                          ? (log.ruleName ?? 'Matched')
+                          : passthrough
+                            ? (log.ruleName ?? 'Pass-through Failed')
+                            : 'Unmatched (404)'}
                       </span>
                       <span>·</span>
-                      <span className="tabular-nums">
+                      <span className="shrink-0 tabular-nums">
                         {new Date(log.createdAt).toLocaleTimeString()}
                       </span>
                     </div>
@@ -142,6 +167,7 @@ export function LiveLogsPanel({ projectId, initialLogs, onClearLogs }: LiveLogsP
                   <div className="flex items-center gap-2">
                     <MethodBadge method={selectedLog.method} />
                     <code className="font-mono text-xs text-[#1C1917]">{selectedLog.fullUrl}</code>
+                    <ModeBadge isPassthrough={isPassthroughLog(selectedLog)} />
                   </div>
                   <div className="flex items-center gap-3 text-xs tabular-nums">
                     <span className="font-mono text-[#44403C]">

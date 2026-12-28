@@ -56,7 +56,7 @@ export function writeSettings(
   fs.writeFileSync(settingsPath, JSON.stringify(merged, null, 2), 'utf-8');
 
   // Keep server/.env and client/vite.config.ts in sync when running in web workspace
-  if (typeof next.port === 'number' && process.env.MOCKSHARE_EMBEDDED !== '1') {
+  if (typeof next.port === 'number') {
     const envPath = path.resolve(process.cwd(), '.env');
     if (fs.existsSync(envPath)) {
       const envContent = fs.readFileSync(envPath, 'utf-8');

@@ -7,7 +7,6 @@ import {
   HelpCircle,
   Layers,
   Menu,
-  Server,
   Settings,
   Trash2,
 } from 'lucide-react';
@@ -75,9 +74,12 @@ export function Navbar({
         )}
 
         <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#50514F] text-white shadow-xs">
-            <Server className="h-3.5 w-3.5 text-[#70C1B3]" />
-          </div>
+          <img
+            src="/logo.png"
+            alt="MockShare"
+            className="h-7 w-7 shrink-0 select-none"
+            draggable={false}
+          />
           <span className="text-sm font-semibold tracking-tight text-[#50514F]">MockShare</span>
         </div>
 

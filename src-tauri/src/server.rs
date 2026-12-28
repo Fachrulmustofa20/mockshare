@@ -1,0 +1,1639 @@
+use crate::db::{map_endpoint, map_log, map_project, map_rule, seed_demo_project_for_user};
+use crate::matcher::{
+    find_best_matching_endpoint, normalize_path, select_matching_rule, IncomingRequestContext,
+};
+use crate::models::{
+    BodyCondition, Endpoint, EndpointWithCount, HeaderCondition, Project, QueryCondition,
+    RequestLog, ResponseRule,
+};
+use crate::settings::{read_settings, write_settings};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get, patch, put};
+use axum::{Json, Router};
+use chrono::Utc;
+use futures_util::stream::Stream;
+use include_dir::{include_dir, Dir};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, mpsc};
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+use tower_http::cors::CorsLayer;
+use uuid::Uuid;
+
+static CLIENT_DIST: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../client/dist");
+const LOCAL_USER_ID: &str = "local-user";
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Arc<Mutex<Connection>>,
+    pub data_dir: PathBuf,
+    pub active_port: Arc<AtomicU16>,
+    pub log_tx: broadcast::Sender<RequestLog>,
+    pub http_client: reqwest::Client,
+    pub port_change_tx: mpsc::UnboundedSender<u16>,
+}
+
+#[derive(Debug)]
+struct AppError(StatusCode, String);
+
+impl AppError {
+    fn bad_request(msg: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, msg.into())
+    }
+    fn not_found(msg: impl Into<String>) -> Self {
+        Self(StatusCode::NOT_FOUND, msg.into())
+    }
+    fn conflict(msg: impl Into<String>) -> Self {
+        Self(StatusCode::CONFLICT, msg.into())
+    }
+    fn internal(msg: impl Into<String>) -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR, msg.into())
+    }
+}
+
+impl From<rusqlite::Error> for AppError {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::internal(format!("Database error: {}", err))
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+type ApiResult<T> = Result<T, AppError>;
+
+fn lock_db(db: &Arc<Mutex<Connection>>) -> ApiResult<MutexGuard<'_, Connection>> {
+    db.lock()
+        .map_err(|_| AppError::internal("Database lock poisoned"))
+}
+
+pub fn build_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(60))
+        .build()
+        .expect("failed to build reqwest client")
+}
+
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/settings", get(get_settings).put(update_settings))
+        .route("/api/projects", get(list_projects).post(create_project))
+        .route(
+            "/api/projects/{project_id}",
+            patch(update_project).delete(delete_project),
+        )
+        .route(
+            "/api/projects/{project_id}/endpoints",
+            get(list_endpoints).post(create_endpoint),
+        )
+        .route(
+            "/api/projects/{project_id}/endpoints/reorder",
+            put(reorder_endpoints),
+        )
+        .route(
+            "/api/endpoints/{endpoint_id}",
+            patch(update_endpoint).delete(delete_endpoint),
+        )
+        .route(
+            "/api/projects/{project_id}/folders",
+            get(list_folders).post(create_folder).delete(delete_folder),
+        )
+        .route(
+            "/api/projects/{project_id}/folders/rename",
+            patch(rename_folder),
+        )
+        .route(
+            "/api/endpoints/{endpoint_id}/rules",
+            get(list_rules).post(create_rule),
+        )
+        .route(
+            "/api/rules/{rule_id}",
+            patch(update_rule).delete(delete_rule),
+        )
+        .route(
+            "/api/projects/{project_id}/logs",
+            get(list_logs).delete(clear_logs),
+        )
+        .route("/api/projects/{project_id}/logs/stream", get(stream_logs))
+        .route("/m/{slug}", any(handle_mock_root))
+        .route("/m/{slug}/{*rest}", any(handle_mock_wildcard))
+        .fallback(serve_static)
+        .layer(CorsLayer::very_permissive())
+        .with_state(state)
+}
+
+fn slugify(input: &str) -> String {
+    let lower = input.trim().to_lowercase();
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in lower.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' {
+            if ch == '-' {
+                if !prev_dash && !out.is_empty() {
+                    out.push('-');
+                }
+                prev_dash = true;
+            } else {
+                out.push(ch);
+                prev_dash = false;
+            }
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        format!("project-{}", &Uuid::new_v4().to_string()[..5])
+    } else {
+        trimmed
+    }
+}
+
+fn is_valid_method(m: &str) -> bool {
+    matches!(m, "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "ANY")
+}
+
+fn require_owned_project(conn: &Connection, project_id: &str) -> ApiResult<Project> {
+    conn.query_row(
+        "SELECT * FROM projects WHERE id = ? AND owner_id = ?",
+        params![project_id, LOCAL_USER_ID],
+        map_project,
+    )
+    .optional()?
+    .ok_or_else(|| AppError::not_found("Project not found"))
+}
+
+fn require_owned_endpoint(conn: &Connection, endpoint_id: &str) -> ApiResult<Endpoint> {
+    conn.query_row(
+        "SELECT e.* FROM endpoints e JOIN projects p ON p.id = e.project_id WHERE e.id = ? AND p.owner_id = ?",
+        params![endpoint_id, LOCAL_USER_ID],
+        map_endpoint,
+    )
+    .optional()?
+    .ok_or_else(|| AppError::not_found("Endpoint not found"))
+}
+
+fn require_owned_rule(conn: &Connection, rule_id: &str) -> ApiResult<ResponseRule> {
+    conn.query_row(
+        "SELECT r.* FROM response_rules r JOIN endpoints e ON e.id = r.endpoint_id JOIN projects p ON p.id = e.project_id WHERE r.id = ? AND p.owner_id = ?",
+        params![rule_id, LOCAL_USER_ID],
+        map_rule,
+    )
+    .optional()?
+    .ok_or_else(|| AppError::not_found("Rule not found"))
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+async fn get_settings(State(state): State<AppState>) -> impl IntoResponse {
+    let active = state.active_port.load(Ordering::SeqCst);
+    let settings = read_settings(&state.data_dir, active);
+    Json(json!({
+        "port": active,
+        "isDesktop": true,
+        "guideSeen": settings.guide_seen,
+        "defaultPassthroughUrl": settings.default_passthrough_url,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateSettingsReq {
+    port: Option<Value>,
+    guide_seen: Option<bool>,
+    default_passthrough_url: Option<String>,
+}
+
+async fn update_settings(
+    State(state): State<AppState>,
+    Json(body): Json<UpdateSettingsReq>,
+) -> ApiResult<Json<Value>> {
+    let active = state.active_port.load(Ordering::SeqCst);
+    let parsed_port = if let Some(val) = body.port {
+        let num = val
+            .as_i64()
+            .filter(|&p| (1024..=65535).contains(&p))
+            .ok_or_else(|| {
+                AppError::bad_request("Port must be an integer between 1024 and 65535")
+            })?;
+        Some(num as u16)
+    } else {
+        None
+    };
+
+    let saved = write_settings(
+        &state.data_dir,
+        parsed_port,
+        body.guide_seen,
+        body.default_passthrough_url,
+        active,
+    );
+
+    if let Some(new_port) = parsed_port {
+        if new_port != active {
+            let tx = state.port_change_tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                let _ = tx.send(new_port);
+            });
+        }
+    }
+
+    Ok(Json(json!({
+        "port": saved.port,
+        "guideSeen": saved.guide_seen,
+        "defaultPassthroughUrl": saved.default_passthrough_url,
+        "isDesktop": true,
+        "redirectUrl": format!("http://localhost:{}", saved.port),
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Projects
+// ---------------------------------------------------------------------------
+async fn list_projects(State(state): State<AppState>) -> ApiResult<Json<Vec<Project>>> {
+    let conn = lock_db(&state.db)?;
+    seed_demo_project_for_user(&conn, LOCAL_USER_ID)?;
+    let mut stmt =
+        conn.prepare("SELECT * FROM projects WHERE owner_id = ? ORDER BY created_at ASC")?;
+    let rows = stmt
+        .query_map(params![LOCAL_USER_ID], map_project)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateProjectReq {
+    name: Option<String>,
+    slug: Option<String>,
+    description: Option<String>,
+    passthrough_url: Option<String>,
+}
+
+async fn create_project(
+    State(state): State<AppState>,
+    Json(body): Json<CreateProjectReq>,
+) -> ApiResult<(StatusCode, Json<Project>)> {
+    let name = body.name.unwrap_or_default().trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::bad_request("Project name is required"));
+    }
+    let slug = match body.slug {
+        Some(s) if !s.trim().is_empty() => slugify(&s),
+        _ => slugify(&name),
+    };
+    let description = body.description.unwrap_or_default().trim().to_string();
+    let passthrough_url = body
+        .passthrough_url
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    let id = Uuid::new_v4().to_string();
+    let created_at = Utc::now().to_rfc3339();
+
+    let conn = lock_db(&state.db)?;
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE slug = ?)",
+        params![slug],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Err(AppError::conflict(format!(
+            "Slug \"{}\" is already in use",
+            slug
+        )));
+    }
+
+    conn.execute(
+        "INSERT INTO projects (id, owner_id, name, slug, description, passthrough_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        params![id, LOCAL_USER_ID, name, slug, description, passthrough_url, created_at],
+    )?;
+
+    let created = conn.query_row("SELECT * FROM projects WHERE id = ?", params![id], map_project)?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateProjectReq {
+    name: Option<String>,
+    slug: Option<String>,
+    description: Option<String>,
+    passthrough_url: Option<String>,
+}
+
+async fn update_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<UpdateProjectReq>,
+) -> ApiResult<Json<Project>> {
+    let conn = lock_db(&state.db)?;
+    let existing = require_owned_project(&conn, &project_id)?;
+
+    let name = body
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(existing.name);
+    let slug = body
+        .slug
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| slugify(&s))
+        .unwrap_or(existing.slug);
+    let description = body
+        .description
+        .map(|s| s.trim().to_string())
+        .unwrap_or(existing.description);
+    let passthrough_url = body
+        .passthrough_url
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .unwrap_or(existing.passthrough_url);
+
+    let conflict: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE slug = ? AND id != ?)",
+        params![slug, project_id],
+        |r| r.get(0),
+    )?;
+    if conflict {
+        return Err(AppError::conflict(format!(
+            "Slug \"{}\" is already in use",
+            slug
+        )));
+    }
+
+    conn.execute(
+        "UPDATE projects SET name = ?, slug = ?, description = ?, passthrough_url = ? WHERE id = ? AND owner_id = ?",
+        params![name, slug, description, passthrough_url, project_id, LOCAL_USER_ID],
+    )?;
+
+    let updated = conn.query_row(
+        "SELECT * FROM projects WHERE id = ?",
+        params![project_id],
+        map_project,
+    )?;
+    Ok(Json(updated))
+}
+
+async fn delete_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let conn = lock_db(&state.db)?;
+    let changes = conn.execute(
+        "DELETE FROM projects WHERE id = ? AND owner_id = ?",
+        params![project_id, LOCAL_USER_ID],
+    )?;
+    if changes == 0 {
+        return Err(AppError::not_found("Project not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+// ---------------------------------------------------------------------------
+// Endpoints & Folders
+// ---------------------------------------------------------------------------
+async fn list_endpoints(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> ApiResult<Json<Vec<EndpointWithCount>>> {
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+
+    let mut stmt = conn.prepare(
+        "SELECT * FROM endpoints WHERE project_id = ? ORDER BY position ASC, created_at ASC",
+    )?;
+    let eps = stmt
+        .query_map(params![project_id], map_endpoint)?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut out = Vec::with_capacity(eps.len());
+    for ep in eps {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM response_rules WHERE endpoint_id = ?",
+            params![ep.id],
+            |r| r.get(0),
+        )?;
+        out.push(EndpointWithCount {
+            endpoint: ep,
+            rules_count: count,
+        });
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateEndpointReq {
+    folder: Option<String>,
+    method: Option<String>,
+    path: Option<String>,
+    name: Option<String>,
+    enabled: Option<bool>,
+    passthrough: Option<bool>,
+}
+
+async fn create_endpoint(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<CreateEndpointReq>,
+) -> ApiResult<(StatusCode, Json<EndpointWithCount>)> {
+    let raw_path = body
+        .path
+        .ok_or_else(|| AppError::bad_request("Endpoint path is required"))?;
+    let method = body
+        .method
+        .unwrap_or_else(|| "GET".to_string())
+        .to_uppercase();
+    if !is_valid_method(&method) {
+        return Err(AppError::bad_request("Invalid HTTP method"));
+    }
+
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+
+    let ep_id = Uuid::new_v4().to_string();
+    let folder = body.folder.unwrap_or_default().trim().to_string();
+    let norm_path = normalize_path(&raw_path);
+    let name = body
+        .name
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| format!("{} {}", method, norm_path));
+    let enabled: i64 = if body.enabled == Some(false) { 0 } else { 1 };
+    let passthrough: i64 = if body.passthrough == Some(true) { 1 } else { 0 };
+    let now = Utc::now().to_rfc3339();
+
+    let tx = conn.unchecked_transaction()?;
+    let max_pos: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(position), -1) FROM endpoints WHERE project_id = ?",
+        params![project_id],
+        |r| r.get(0),
+    )?;
+    let position = max_pos + 1;
+
+    tx.execute(
+        "INSERT INTO endpoints (id, project_id, folder, position, method, path, name, enabled, passthrough, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![ep_id, project_id, folder, position, method, norm_path, name, enabled, passthrough, now],
+    )?;
+
+    if !folder.is_empty() {
+        tx.execute(
+            "INSERT OR IGNORE INTO folders (id, project_id, name, created_at) VALUES (?, ?, ?, ?)",
+            params![Uuid::new_v4().to_string(), project_id, folder, now],
+        )?;
+    }
+
+    tx.execute(
+        "INSERT INTO response_rules (id, endpoint_id, name, priority, is_default, match_mode, match_headers, match_query, match_body, status_code, response_headers, response_body, delay_enabled, delay_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            Uuid::new_v4().to_string(),
+            ep_id,
+            "Default Response",
+            1,
+            1,
+            "all",
+            "[]",
+            "[]",
+            "[]",
+            200,
+            r#"{"Content-Type":"application/json"}"#,
+            serde_json::to_string_pretty(&json!({ "ok": true, "message": "Mock response" })).unwrap_or_default(),
+            0,
+            0,
+            now
+        ],
+    )?;
+    tx.commit()?;
+
+    let created = conn.query_row(
+        "SELECT * FROM endpoints WHERE id = ?",
+        params![ep_id],
+        map_endpoint,
+    )?;
+    Ok((
+        StatusCode::CREATED,
+        Json(EndpointWithCount {
+            endpoint: created,
+            rules_count: 1,
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateEndpointReq {
+    folder: Option<String>,
+    method: Option<String>,
+    path: Option<String>,
+    name: Option<String>,
+    enabled: Option<bool>,
+    passthrough: Option<bool>,
+}
+
+async fn update_endpoint(
+    State(state): State<AppState>,
+    Path(endpoint_id): Path<String>,
+    Json(body): Json<UpdateEndpointReq>,
+) -> ApiResult<Json<Endpoint>> {
+    let conn = lock_db(&state.db)?;
+    let existing = require_owned_endpoint(&conn, &endpoint_id)?;
+
+    let folder = body
+        .folder
+        .map(|s| s.trim().to_string())
+        .unwrap_or(existing.folder);
+    let method = body
+        .method
+        .map(|s| s.to_uppercase())
+        .filter(|s| is_valid_method(s))
+        .unwrap_or(existing.method);
+    let ep_path = body
+        .path
+        .map(|s| normalize_path(&s))
+        .unwrap_or(existing.path);
+    let name = body
+        .name
+        .map(|s| s.trim().to_string())
+        .unwrap_or(existing.name);
+    let enabled: i64 = if body.enabled.unwrap_or(existing.enabled) {
+        1
+    } else {
+        0
+    };
+    let passthrough: i64 = if body.passthrough.unwrap_or(existing.passthrough) {
+        1
+    } else {
+        0
+    };
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE endpoints SET folder = ?, method = ?, path = ?, name = ?, enabled = ?, passthrough = ? WHERE id = ?",
+        params![folder, method, ep_path, name, enabled, passthrough, endpoint_id],
+    )?;
+
+    if !folder.is_empty() {
+        tx.execute(
+            "INSERT OR IGNORE INTO folders (id, project_id, name, created_at) VALUES (?, ?, ?, ?)",
+            params![
+                Uuid::new_v4().to_string(),
+                existing.project_id,
+                folder,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+    }
+    tx.commit()?;
+
+    let updated = conn.query_row(
+        "SELECT * FROM endpoints WHERE id = ?",
+        params![endpoint_id],
+        map_endpoint,
+    )?;
+    Ok(Json(updated))
+}
+
+async fn delete_endpoint(
+    State(state): State<AppState>,
+    Path(endpoint_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let conn = lock_db(&state.db)?;
+    require_owned_endpoint(&conn, &endpoint_id)?;
+    let changes = conn.execute("DELETE FROM endpoints WHERE id = ?", params![endpoint_id])?;
+    if changes == 0 {
+        return Err(AppError::not_found("Endpoint not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+#[derive(Deserialize)]
+struct ReorderItem {
+    id: String,
+    folder: Option<String>,
+    position: f64,
+}
+
+#[derive(Deserialize)]
+struct ReorderReq {
+    items: Option<Vec<ReorderItem>>,
+}
+
+async fn reorder_endpoints(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<ReorderReq>,
+) -> ApiResult<Json<Value>> {
+    let items = body
+        .items
+        .ok_or_else(|| AppError::bad_request("items array is required"))?;
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut stmt = tx.prepare(
+            "UPDATE endpoints SET folder = ?, position = ? WHERE id = ? AND project_id = ?",
+        )?;
+        for item in items {
+            let folder = item.folder.unwrap_or_default().trim().to_string();
+            let pos = item.position.round() as i64;
+            stmt.execute(params![folder, pos, item.id, project_id])?;
+        }
+    }
+    tx.commit()?;
+    Ok(Json(json!({ "reordered": true })))
+}
+
+async fn list_folders(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> ApiResult<Json<Vec<String>>> {
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+    let mut stmt = conn.prepare("SELECT name FROM folders WHERE project_id = ? ORDER BY name ASC")?;
+    let names = stmt
+        .query_map(params![project_id], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(names))
+}
+
+#[derive(Deserialize)]
+struct CreateFolderReq {
+    name: Option<String>,
+}
+
+async fn create_folder(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<CreateFolderReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let name = body.name.unwrap_or_default().trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::bad_request("Folder name is required"));
+    }
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE project_id = ? AND name = ?)",
+        params![project_id, name],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Err(AppError::conflict(format!(
+            "Folder \"{}\" already exists",
+            name
+        )));
+    }
+    conn.execute(
+        "INSERT INTO folders (id, project_id, name, created_at) VALUES (?, ?, ?, ?)",
+        params![
+            Uuid::new_v4().to_string(),
+            project_id,
+            name,
+            Utc::now().to_rfc3339()
+        ],
+    )?;
+    Ok((StatusCode::CREATED, Json(json!({ "name": name }))))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameFolderReq {
+    old_name: Option<String>,
+    new_name: Option<String>,
+}
+
+async fn rename_folder(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<RenameFolderReq>,
+) -> ApiResult<Json<Value>> {
+    let old_name = body.old_name.unwrap_or_default().trim().to_string();
+    let new_name = body.new_name.unwrap_or_default().trim().to_string();
+    if old_name.is_empty() || new_name.is_empty() {
+        return Err(AppError::bad_request(
+            "Both oldName and newName are required",
+        ));
+    }
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE folders SET name = ? WHERE project_id = ? AND name = ?",
+        params![new_name, project_id, old_name],
+    )?;
+    tx.execute(
+        "UPDATE endpoints SET folder = ? WHERE project_id = ? AND folder = ?",
+        params![new_name, project_id, old_name],
+    )?;
+    tx.commit()?;
+    Ok(Json(
+        json!({ "renamed": true, "oldName": old_name, "newName": new_name }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteFolderReq {
+    folder_name: Option<String>,
+}
+
+async fn delete_folder(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<DeleteFolderReq>,
+) -> ApiResult<Json<Value>> {
+    let folder_name = body.folder_name.unwrap_or_default().trim().to_string();
+    if folder_name.is_empty() {
+        return Err(AppError::bad_request("folderName is required"));
+    }
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM folders WHERE project_id = ? AND name = ?",
+        params![project_id, folder_name],
+    )?;
+    let deleted_endpoints = tx.execute(
+        "DELETE FROM endpoints WHERE project_id = ? AND folder = ?",
+        params![project_id, folder_name],
+    )?;
+    tx.commit()?;
+    Ok(Json(
+        json!({ "deleted": true, "deletedEndpoints": deleted_endpoints }),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Response Rules
+// ---------------------------------------------------------------------------
+async fn list_rules(
+    State(state): State<AppState>,
+    Path(endpoint_id): Path<String>,
+) -> ApiResult<Json<Vec<ResponseRule>>> {
+    let conn = lock_db(&state.db)?;
+    require_owned_endpoint(&conn, &endpoint_id)?;
+    let mut stmt = conn.prepare(
+        "SELECT * FROM response_rules WHERE endpoint_id = ? ORDER BY is_default ASC, priority ASC, created_at ASC",
+    )?;
+    let rules = stmt
+        .query_map(params![endpoint_id], map_rule)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rules))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateRuleReq {
+    name: Option<String>,
+    priority: Option<i64>,
+    is_default: Option<bool>,
+    match_mode: Option<String>,
+    match_headers: Option<Vec<HeaderCondition>>,
+    match_query: Option<Vec<QueryCondition>>,
+    match_body: Option<Vec<BodyCondition>>,
+    status_code: Option<i64>,
+    response_headers: Option<HashMap<String, String>>,
+    response_body: Option<String>,
+    delay_enabled: Option<bool>,
+    delay_ms: Option<i64>,
+}
+
+async fn create_rule(
+    State(state): State<AppState>,
+    Path(endpoint_id): Path<String>,
+    Json(body): Json<CreateRuleReq>,
+) -> ApiResult<(StatusCode, Json<ResponseRule>)> {
+    let conn = lock_db(&state.db)?;
+    require_owned_endpoint(&conn, &endpoint_id)?;
+
+    let tx = conn.unchecked_transaction()?;
+    let max_p: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(priority), 0) FROM response_rules WHERE endpoint_id = ?",
+        params![endpoint_id],
+        |r| r.get(0),
+    )?;
+
+    let id = Uuid::new_v4().to_string();
+    let name = body
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "New Response Rule".to_string());
+    let priority = body.priority.unwrap_or(max_p + 1);
+    let is_default: i64 = if body.is_default == Some(true) { 1 } else { 0 };
+    let match_mode = if body.match_mode.as_deref() == Some("any") {
+        "any"
+    } else {
+        "all"
+    };
+    let match_headers =
+        serde_json::to_string(&body.match_headers.unwrap_or_default()).unwrap_or_else(|_| "[]".to_string());
+    let match_query =
+        serde_json::to_string(&body.match_query.unwrap_or_default()).unwrap_or_else(|_| "[]".to_string());
+    let match_body =
+        serde_json::to_string(&body.match_body.unwrap_or_default()).unwrap_or_else(|_| "[]".to_string());
+    let status_code = body.status_code.unwrap_or(200);
+    let default_headers = HashMap::from([("Content-Type".to_string(), "application/json".to_string())]);
+    let response_headers = serde_json::to_string(&body.response_headers.unwrap_or(default_headers))
+        .unwrap_or_else(|_| r#"{"Content-Type":"application/json"}"#.to_string());
+    let response_body = body.response_body.unwrap_or_else(|| "{}".to_string());
+    let delay_enabled: i64 = if body.delay_enabled == Some(true) { 1 } else { 0 };
+    let delay_ms = body.delay_ms.unwrap_or(0).clamp(0, 30000);
+    let now = Utc::now().to_rfc3339();
+
+    if is_default == 1 {
+        tx.execute(
+            "UPDATE response_rules SET is_default = 0 WHERE endpoint_id = ?",
+            params![endpoint_id],
+        )?;
+    }
+
+    tx.execute(
+        "INSERT INTO response_rules (id, endpoint_id, name, priority, is_default, match_mode, match_headers, match_query, match_body, status_code, response_headers, response_body, delay_enabled, delay_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            id,
+            endpoint_id,
+            name,
+            priority,
+            is_default,
+            match_mode,
+            match_headers,
+            match_query,
+            match_body,
+            status_code,
+            response_headers,
+            response_body,
+            delay_enabled,
+            delay_ms,
+            now
+        ],
+    )?;
+    tx.commit()?;
+
+    let created = conn.query_row("SELECT * FROM response_rules WHERE id = ?", params![id], map_rule)?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn update_rule(
+    State(state): State<AppState>,
+    Path(rule_id): Path<String>,
+    Json(body): Json<CreateRuleReq>,
+) -> ApiResult<Json<ResponseRule>> {
+    let conn = lock_db(&state.db)?;
+    let existing = require_owned_rule(&conn, &rule_id)?;
+
+    let name = body
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(existing.name);
+    let priority = body.priority.unwrap_or(existing.priority);
+    let is_default: i64 = if body.is_default.unwrap_or(existing.is_default) {
+        1
+    } else {
+        0
+    };
+    let match_mode = match body.match_mode.as_deref() {
+        Some("any") => "any".to_string(),
+        Some("all") => "all".to_string(),
+        _ => existing.match_mode,
+    };
+    let match_headers = body.match_headers.unwrap_or(existing.match_headers);
+    let match_query = body.match_query.unwrap_or(existing.match_query);
+    let match_body = body.match_body.unwrap_or(existing.match_body);
+    let status_code = body
+        .status_code
+        .filter(|&c| (100..=599).contains(&c))
+        .unwrap_or(existing.status_code);
+    let response_headers = body.response_headers.unwrap_or(existing.response_headers);
+    let response_body = body.response_body.unwrap_or(existing.response_body);
+    let delay_enabled: i64 = if body.delay_enabled.unwrap_or(existing.delay_enabled) {
+        1
+    } else {
+        0
+    };
+    let delay_ms = body.delay_ms.unwrap_or(existing.delay_ms).clamp(0, 30000);
+
+    let tx = conn.unchecked_transaction()?;
+    if is_default == 1 {
+        tx.execute(
+            "UPDATE response_rules SET is_default = 0 WHERE endpoint_id = ? AND id != ?",
+            params![existing.endpoint_id, rule_id],
+        )?;
+    }
+
+    tx.execute(
+        "UPDATE response_rules SET name = ?, priority = ?, is_default = ?, match_mode = ?, match_headers = ?, match_query = ?, match_body = ?, status_code = ?, response_headers = ?, response_body = ?, delay_enabled = ?, delay_ms = ? WHERE id = ?",
+        params![
+            name,
+            priority,
+            is_default,
+            match_mode,
+            serde_json::to_string(&match_headers).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::to_string(&match_query).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::to_string(&match_body).unwrap_or_else(|_| "[]".to_string()),
+            status_code,
+            serde_json::to_string(&response_headers).unwrap_or_else(|_| "{}".to_string()),
+            response_body,
+            delay_enabled,
+            delay_ms,
+            rule_id
+        ],
+    )?;
+    tx.commit()?;
+
+    let updated = conn.query_row(
+        "SELECT * FROM response_rules WHERE id = ?",
+        params![rule_id],
+        map_rule,
+    )?;
+    Ok(Json(updated))
+}
+
+async fn delete_rule(
+    State(state): State<AppState>,
+    Path(rule_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let conn = lock_db(&state.db)?;
+    require_owned_rule(&conn, &rule_id)?;
+    let changes = conn.execute("DELETE FROM response_rules WHERE id = ?", params![rule_id])?;
+    if changes == 0 {
+        return Err(AppError::not_found("Rule not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+// ---------------------------------------------------------------------------
+// Logs & SSE Stream
+// ---------------------------------------------------------------------------
+#[derive(Deserialize)]
+struct LogsQuery {
+    limit: Option<i64>,
+}
+
+async fn list_logs(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<LogsQuery>,
+) -> ApiResult<Json<Vec<RequestLog>>> {
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let mut stmt = conn.prepare(
+        "SELECT * FROM request_logs WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+    )?;
+    let logs = stmt
+        .query_map(params![project_id, limit], map_log)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(logs))
+}
+
+async fn clear_logs(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+    conn.execute(
+        "DELETE FROM request_logs WHERE project_id = ?",
+        params![project_id],
+    )?;
+    Ok(Json(json!({ "cleared": true })))
+}
+
+async fn stream_logs(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    {
+        let conn = lock_db(&state.db)?;
+        require_owned_project(&conn, &project_id)?;
+    }
+
+    let rx = state.log_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(move |msg| {
+        let pid = project_id.clone();
+        match msg {
+            Ok(log) if log.project_id == pid => {
+                let data = serde_json::to_string(&log).unwrap_or_default();
+                Some(Ok(Event::default().event("log").data(data)))
+            }
+            _ => None,
+        }
+    });
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)).text("ok")))
+}
+
+// ---------------------------------------------------------------------------
+// Mock Engine & Pass-through
+// ---------------------------------------------------------------------------
+async fn handle_mock_root(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle_mock_request(state, slug, "/", method, uri, headers, body).await
+}
+
+async fn handle_mock_wildcard(
+    State(state): State<AppState>,
+    Path((slug, rest)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let raw_path = format!("/{}", rest);
+    handle_mock_request(state, slug, &raw_path, method, uri, headers, body).await
+}
+
+struct MockResolution {
+    matched: bool,
+    rule_id: Option<String>,
+    rule_name: Option<String>,
+    status_code: i64,
+    response_headers: HashMap<String, String>,
+    response_body_text: String,
+    response_body_bytes: Option<Vec<u8>>,
+    simulated_delay_ms: i64,
+    passthrough_target_url: Option<String>,
+}
+
+fn is_http_url(url: &str) -> bool {
+    let lower = url.to_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+struct PassthroughRequest<'a> {
+    client: &'a reqwest::Client,
+    base_target: &'a str,
+    mock_path: &'a str,
+    search: &'a str,
+    method: &'a Method,
+    request_headers: &'a HashMap<String, String>,
+    raw_body: &'a [u8],
+    label_prefix: &'a str,
+}
+
+async fn forward_passthrough_request(params: PassthroughRequest<'_>) -> MockResolution {
+    let target_url = format!("{}{}{}", params.base_target, params.mock_path, params.search);
+    let req_method = reqwest::Method::from_bytes(params.method.as_str().as_bytes())
+        .unwrap_or(reqwest::Method::GET);
+    let mut builder = params.client.request(req_method, &target_url);
+
+    for (k, v) in params.request_headers {
+        let lower = k.to_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host"
+                | "connection"
+                | "keep-alive"
+                | "proxy-authenticate"
+                | "proxy-authorization"
+                | "te"
+                | "trailers"
+                | "content-length"
+                | "transfer-encoding"
+                | "upgrade"
+                | "expect"
+                | "accept-encoding"
+        ) {
+            continue;
+        }
+        builder = builder.header(k.as_str(), v.as_str());
+    }
+
+    if *params.method != Method::GET && *params.method != Method::HEAD && !params.raw_body.is_empty() {
+        builder = builder.body(params.raw_body.to_vec());
+    }
+
+    let failed = |message: String| MockResolution {
+        matched: false,
+        rule_id: None,
+        rule_name: Some(format!("{} Failed -> {}", params.label_prefix, target_url)),
+        status_code: 502,
+        response_headers: HashMap::from([(
+            "Content-Type".to_string(),
+            "application/json".to_string(),
+        )]),
+        response_body_text: serde_json::to_string_pretty(&json!({
+            "error": "PASSTHROUGH_FAILED",
+            "message": message,
+            "targetUrl": target_url,
+        }))
+        .unwrap_or_default(),
+        response_body_bytes: None,
+        simulated_delay_ms: 0,
+        passthrough_target_url: Some(target_url.clone()),
+    };
+
+    match builder.send().await {
+        Ok(res) => {
+            let status_code = res.status().as_u16() as i64;
+            let mut upstream_headers = HashMap::new();
+            for (k, v) in res.headers().iter() {
+                let lower = k.as_str().to_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "connection"
+                        | "keep-alive"
+                        | "content-length"
+                        | "transfer-encoding"
+                        | "content-encoding"
+                ) {
+                    continue;
+                }
+                if let Ok(val_str) = v.to_str() {
+                    upstream_headers.insert(k.as_str().to_string(), val_str.to_string());
+                }
+            }
+
+            if status_code == 204 || status_code == 304 {
+                return MockResolution {
+                    matched: true,
+                    rule_id: None,
+                    rule_name: Some(format!("{} -> {}", params.label_prefix, target_url)),
+                    status_code,
+                    response_headers: upstream_headers,
+                    response_body_text: String::new(),
+                    response_body_bytes: None,
+                    simulated_delay_ms: 0,
+                    passthrough_target_url: Some(target_url),
+                };
+            }
+
+            match res.bytes().await {
+                Ok(bytes) => MockResolution {
+                    matched: true,
+                    rule_id: None,
+                    rule_name: Some(format!("{} -> {}", params.label_prefix, target_url)),
+                    status_code,
+                    response_headers: upstream_headers,
+                    response_body_text: String::from_utf8_lossy(&bytes).to_string(),
+                    response_body_bytes: Some(bytes.to_vec()),
+                    simulated_delay_ms: 0,
+                    passthrough_target_url: Some(target_url),
+                },
+                Err(err) => failed(err.to_string()),
+            }
+        }
+        Err(err) => failed(err.to_string()),
+    }
+}
+
+async fn resolve_endpoint_rules(
+    state: &AppState,
+    ep: &Endpoint,
+    request_headers: &HashMap<String, String>,
+    request_query: &HashMap<String, String>,
+    raw_body_str: &str,
+) -> MockResolution {
+    let rules = {
+        let Ok(conn) = lock_db(&state.db) else {
+            return MockResolution {
+                matched: false,
+                rule_id: None,
+                rule_name: None,
+                status_code: 500,
+                response_headers: HashMap::from([(
+                    "Content-Type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                response_body_text: r#"{"error":"INTERNAL_ERROR"}"#.to_string(),
+                response_body_bytes: None,
+                simulated_delay_ms: 0,
+                passthrough_target_url: None,
+            };
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT * FROM response_rules WHERE endpoint_id = ? ORDER BY is_default ASC, priority ASC",
+        ) else {
+            return MockResolution {
+                matched: false,
+                rule_id: None,
+                rule_name: None,
+                status_code: 500,
+                response_headers: HashMap::from([(
+                    "Content-Type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                response_body_text: r#"{"error":"INTERNAL_ERROR"}"#.to_string(),
+                response_body_bytes: None,
+                simulated_delay_ms: 0,
+                passthrough_target_url: None,
+            };
+        };
+        stmt.query_map(params![ep.id], map_rule)
+            .map(|iter| iter.filter_map(Result::ok).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+
+    let ctx = IncomingRequestContext {
+        headers: request_headers,
+        query: request_query,
+        raw_body: raw_body_str,
+    };
+    if let Some(rule) = select_matching_rule(&rules, &ctx) {
+        let delay_ms = if rule.delay_enabled && rule.delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(rule.delay_ms as u64)).await;
+            rule.delay_ms
+        } else {
+            0
+        };
+        MockResolution {
+            matched: true,
+            rule_id: Some(rule.id.clone()),
+            rule_name: Some(rule.name.clone()),
+            status_code: rule.status_code,
+            response_headers: rule.response_headers.clone(),
+            response_body_text: rule.response_body.clone(),
+            response_body_bytes: None,
+            simulated_delay_ms: delay_ms,
+            passthrough_target_url: None,
+        }
+    } else {
+        MockResolution {
+            matched: false,
+            rule_id: None,
+            rule_name: None,
+            status_code: 404,
+            response_headers: HashMap::from([(
+                "Content-Type".to_string(),
+                "application/json".to_string(),
+            )]),
+            response_body_text: serde_json::to_string_pretty(&json!({
+                "error": "NO_MATCHING_RULE",
+                "message": format!("Endpoint {} {} matched, but none of its response rules matched the request.", ep.method, ep.path),
+            }))
+            .unwrap_or_default(),
+            response_body_bytes: None,
+            simulated_delay_ms: 0,
+            passthrough_target_url: None,
+        }
+    }
+}
+
+async fn handle_mock_request(
+    state: AppState,
+    slug: String,
+    raw_mock_path: &str,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let start = Instant::now();
+    let mock_path = normalize_path(raw_mock_path);
+    let method_str = method.as_str().to_uppercase();
+
+    let (project, endpoints) = {
+        let Ok(conn) = lock_db(&state.db) else {
+            return AppError::internal("Database lock poisoned").into_response();
+        };
+        let proj = conn
+            .query_row("SELECT * FROM projects WHERE slug = ?", params![slug], map_project)
+            .optional()
+            .ok()
+            .flatten();
+        let Some(proj) = proj else {
+            return AppError::not_found(format!("Mock project \"{}\" not found", slug))
+                .into_response();
+        };
+        let eps = conn
+            .prepare("SELECT * FROM endpoints WHERE project_id = ?")
+            .and_then(|mut stmt| {
+                stmt.query_map(params![proj.id], map_endpoint)
+                    .map(|iter| iter.filter_map(Result::ok).collect::<Vec<_>>())
+            })
+            .unwrap_or_default();
+        (proj, eps)
+    };
+
+    let mut request_headers = HashMap::new();
+    for (k, v) in headers.iter() {
+        if let Ok(val) = v.to_str() {
+            request_headers.insert(k.as_str().to_string(), val.to_string());
+        }
+    }
+
+    let search = uri.query().map(|q| format!("?{}", q)).unwrap_or_default();
+    let mut request_query = HashMap::new();
+    if let Some(q) = uri.query() {
+        for pair in q.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let mut parts = pair.splitn(2, '=');
+            request_query.insert(
+                parts.next().unwrap_or("").to_string(),
+                parts.next().unwrap_or("").to_string(),
+            );
+        }
+    }
+
+    let raw_body_str = if method == Method::GET || method == Method::HEAD {
+        String::new()
+    } else {
+        String::from_utf8_lossy(&body).to_string()
+    };
+
+    let matched_endpoint = find_best_matching_endpoint(&endpoints, &method_str, &mock_path).cloned();
+    let active_port = state.active_port.load(Ordering::SeqCst);
+    let global_settings = read_settings(&state.data_dir, active_port);
+    let default_target_base = global_settings
+        .default_passthrough_url
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+
+    let resolution = if let Some(ref ep) = matched_endpoint {
+        if ep.passthrough {
+            let proj_target = project.passthrough_url.trim().trim_end_matches('/').to_string();
+            let base_target = if !proj_target.is_empty() {
+                proj_target
+            } else {
+                default_target_base
+            };
+            if base_target.is_empty() || !is_http_url(&base_target) {
+                MockResolution {
+                    matched: false,
+                    rule_id: None,
+                    rule_name: None,
+                    status_code: 502,
+                    response_headers: HashMap::from([(
+                        "Content-Type".to_string(),
+                        "application/json".to_string(),
+                    )]),
+                    response_body_text: serde_json::to_string_pretty(&json!({
+                        "error": "PASSTHROUGH_URL_MISSING",
+                        "message": "Pass-through is enabled for this endpoint, but no valid Target URL (http/https) is configured on the project or in Settings."
+                    }))
+                    .unwrap_or_default(),
+                    response_body_bytes: None,
+                    simulated_delay_ms: 0,
+                    passthrough_target_url: None,
+                }
+            } else {
+                forward_passthrough_request(PassthroughRequest {
+                    client: &state.http_client,
+                    base_target: &base_target,
+                    mock_path: &mock_path,
+                    search: &search,
+                    method: &method,
+                    request_headers: &request_headers,
+                    raw_body: &body,
+                    label_prefix: "Pass-through",
+                })
+                .await
+            }
+        } else {
+            resolve_endpoint_rules(&state, ep, &request_headers, &request_query, &raw_body_str)
+                .await
+        }
+    } else if !default_target_base.is_empty() && is_http_url(&default_target_base) {
+        forward_passthrough_request(PassthroughRequest {
+            client: &state.http_client,
+            base_target: &default_target_base,
+            mock_path: &mock_path,
+            search: &search,
+            method: &method,
+            request_headers: &request_headers,
+            raw_body: &body,
+            label_prefix: "Default Pass-through",
+        })
+        .await
+    } else {
+        MockResolution {
+            matched: false,
+            rule_id: None,
+            rule_name: None,
+            status_code: 404,
+            response_headers: HashMap::from([(
+                "Content-Type".to_string(),
+                "application/json".to_string(),
+            )]),
+            response_body_text: serde_json::to_string_pretty(&json!({
+                "error": "MOCK_NOT_FOUND",
+                "message": format!("No enabled mock endpoint matched {} {}", method_str, mock_path),
+            }))
+            .unwrap_or_default(),
+            response_body_bytes: None,
+            simulated_delay_ms: 0,
+            passthrough_target_url: None,
+        }
+    };
+
+    let duration_ms = start.elapsed().as_millis() as i64;
+    let log_id = Uuid::new_v4().to_string();
+    let created_at = Utc::now().to_rfc3339();
+    let full_url = format!("{}{}", mock_path, search);
+
+    if let Ok(conn) = lock_db(&state.db) {
+        let _ = conn.execute(
+            "INSERT INTO request_logs (id, project_id, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                log_id,
+                project.id,
+                matched_endpoint.as_ref().map(|e| e.id.clone()),
+                resolution.rule_id,
+                resolution.rule_name,
+                method_str,
+                mock_path,
+                full_url,
+                serde_json::to_string(&request_headers).unwrap_or_else(|_| "{}".to_string()),
+                serde_json::to_string(&request_query).unwrap_or_else(|_| "{}".to_string()),
+                raw_body_str,
+                resolution.status_code,
+                serde_json::to_string(&resolution.response_headers).unwrap_or_else(|_| "{}".to_string()),
+                resolution.response_body_text,
+                resolution.simulated_delay_ms,
+                duration_ms,
+                if resolution.matched { 1 } else { 0 },
+                created_at
+            ],
+        );
+        let _ = conn.execute(
+            "DELETE FROM request_logs WHERE project_id = ? AND id NOT IN (SELECT id FROM request_logs WHERE project_id = ? ORDER BY created_at DESC LIMIT 500)",
+            params![project.id, project.id],
+        );
+        if let Ok(entry) =
+            conn.query_row("SELECT * FROM request_logs WHERE id = ?", params![log_id], map_log)
+        {
+            let _ = state.log_tx.send(entry);
+        }
+    }
+
+    let http_status =
+        StatusCode::from_u16(resolution.status_code as u16).unwrap_or(StatusCode::OK);
+    let mut builder = Response::builder().status(http_status);
+
+    for (k, v) in &resolution.response_headers {
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
+            builder = builder.header(name, val);
+        }
+    }
+    if let Ok(val) = HeaderValue::from_str(&project.slug) {
+        builder = builder.header("X-MockShare-Project", val);
+    }
+    if let Some(ref rule_name) = resolution.rule_name {
+        if let Ok(val) = HeaderValue::from_str(rule_name) {
+            builder = builder.header("X-MockShare-Rule", val);
+        }
+    }
+    if let Some(ref pt_url) = resolution.passthrough_target_url {
+        if let Ok(val) = HeaderValue::from_str(pt_url) {
+            builder = builder.header("X-MockShare-Passthrough", val);
+        }
+    }
+
+    if resolution.status_code == 204 || resolution.status_code == 304 {
+        return builder
+            .body(axum::body::Body::empty())
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    let payload = resolution
+        .response_body_bytes
+        .unwrap_or_else(|| resolution.response_body_text.into_bytes());
+    builder
+        .body(axum::body::Body::from(payload))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Embedded Static Frontend (client/dist)
+// ---------------------------------------------------------------------------
+async fn serve_static(uri: Uri) -> Response {
+    let raw = uri.path().trim_start_matches('/');
+    let file = if raw.is_empty() {
+        CLIENT_DIST.get_file("index.html")
+    } else {
+        CLIENT_DIST
+            .get_file(raw)
+            .or_else(|| CLIENT_DIST.get_file("index.html"))
+    };
+
+    let Some(file) = file else {
+        return (StatusCode::NOT_FOUND, "Frontend assets not found").into_response();
+    };
+
+    let mime = mime_guess::from_path(file.path()).first_or_octet_stream();
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", mime.as_ref())
+        .body(axum::body::Body::from(file.contents()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::open_and_init_db;
+    use axum::body::to_bytes;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    fn test_app() -> (Router, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mockshare-test-{}", Uuid::new_v4()));
+        let conn = open_and_init_db(&dir).expect("init test db");
+        let (log_tx, _) = broadcast::channel(16);
+        let (port_tx, _) = mpsc::unbounded_channel();
+        let state = AppState {
+            db: Arc::new(Mutex::new(conn)),
+            data_dir: dir.clone(),
+            active_port: Arc::new(AtomicU16::new(4785)),
+            log_tx,
+            http_client: build_http_client(),
+            port_change_tx: port_tx,
+        };
+        (build_router(state), dir)
+    }
+
+    #[tokio::test]
+    async fn demo_project_and_rule_matching_work() {
+        let (app, dir) = test_app();
+
+        // 1. Listing projects seeds demo-shop
+        let res = app
+            .clone()
+            .oneshot(Request::get("/api/projects").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let projects: Vec<Project> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(projects.len(), 1);
+        let slug = &projects[0].slug;
+
+        // 2. Hit VIP rule via X-Tier: vip header
+        let vip_res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/m/{}/orders", slug))
+                    .header("X-Tier", "vip")
+                    .body(axum::body::Body::from(r#"{"item":"BOOK"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(vip_res.status(), StatusCode::CREATED);
+
+        // 3. Hit Sold Out rule via JSON body
+        let oos_res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/m/{}/orders", slug))
+                    .body(axum::body::Body::from(r#"{"item":"SOLD_OUT"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(oos_res.status(), StatusCode::CONFLICT);
+
+        // 4. Reject invalid port in settings
+        let bad_port = app
+            .oneshot(
+                Request::put("/api/settings")
+                    .header("Content-Type", "application/json")
+                    .body(axum::body::Body::from(r#"{"port":80}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_port.status(), StatusCode::BAD_REQUEST);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

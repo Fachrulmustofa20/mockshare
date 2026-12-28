@@ -4,65 +4,23 @@
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
   "author": "Fachrul Mustofa <https://fachrulmustofa.site/>",
-  "main": "electron/main.cjs",
-  "description": "Web & macOS Desktop Mock API Server with conditional multiple responses and live request logs",
+  "description": "Web & Desktop Mock API Server with conditional multiple responses and live request logs",
   "scripts": {
     "dev": "concurrently -n server,client -c blue,green \"npm run dev:server\" \"npm run dev:client\"",
     "dev:server": "npm --prefix server run dev",
     "dev:client": "npm --prefix client run dev",
     "build": "npm --prefix server run build && npm --prefix client run build",
     "start": "npm --prefix server run start",
-    "bundle:server": "npm --prefix server exec -- esbuild server/src/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:node:sqlite",
-    "mac:dev": "npm run build && npm run bundle:server && electron .",
-    "mac:build": "npm run build && npm run bundle:server && electron-builder --mac --publish never",
-    "win:build": "npm run build && npm run bundle:server && electron-builder --win --publish never",
-    "linux:build": "npm run build && npm run bundle:server && electron-builder --linux --publish never"
-  },
-  "build": {
-    "appId": "com.fachrulmustofa.mockshare",
-    "productName": "MockShare",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "electron/main.cjs",
-      "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "client/dist",
-        "to": "client-dist"
-      },
-      {
-        "from": "electron/server-bundle.mjs",
-        "to": "server-bundle.mjs"
-      }
-    ],
-    "mac": {
-      "category": "public.app-category.developer-tools",
-      "target": [
-        "dmg",
-        "zip"
-      ]
-    },
-    "win": {
-      "target": [
-        "nsis",
-        "portable"
-      ]
-    },
-    "linux": {
-      "category": "Development",
-      "target": [
-        "AppImage",
-        "deb",
-        "tar.gz"
-      ]
-    }
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "mac:dev": "tauri dev",
+    "mac:build": "tauri build",
+    "win:build": "tauri build",
+    "linux:build": "tauri build"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2",
-    "electron": "^45.8.2",
-    "electron-builder": "^26.18.0"
+    "@tauri-apps/cli": "^2.2.0",
+    "concurrently": "^9.1.2"
   }
 }

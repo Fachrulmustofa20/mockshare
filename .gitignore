@@ -2,7 +2,7 @@ node_modules/
 dist/
 data/
 release/
-electron/server-bundle.mjs
+src-tauri/target/
 .env
 .env.local
 *.db

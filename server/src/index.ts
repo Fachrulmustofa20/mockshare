@@ -83,7 +83,7 @@ app.get('/api/settings', (c) => {
   const settings = readSettings(activePort);
   return c.json({
     port: activePort,
-    isDesktop: process.env.MOCKSHARE_EMBEDDED === '1',
+    isDesktop: false,
     guideSeen: Boolean(settings.guideSeen),
     defaultPassthroughUrl: settings.defaultPassthroughUrl ?? '',
   });
@@ -110,18 +110,15 @@ app.put('/api/settings', async (c) => {
   }
 
   const saved = writeSettings(patch, activePort);
-  const isDesktop = process.env.MOCKSHARE_EMBEDDED === '1';
 
   if (typeof patch.port === 'number' && saved.port !== activePort) {
     setTimeout(() => {
       if (activeServer && typeof activeServer.close === 'function') {
         activeServer.close(() => {
-          startServer(saved.port, portChangedCallback ?? undefined);
-          portChangedCallback?.(saved.port);
+          startServer(saved.port);
         });
       } else {
-        startServer(saved.port, portChangedCallback ?? undefined);
-        portChangedCallback?.(saved.port);
+        startServer(saved.port);
       }
     }, 80);
   }
@@ -130,7 +127,7 @@ app.put('/api/settings', async (c) => {
     port: saved.port,
     guideSeen: Boolean(saved.guideSeen),
     defaultPassthroughUrl: saved.defaultPassthroughUrl ?? '',
-    isDesktop,
+    isDesktop: false,
     redirectUrl: `http://localhost:${saved.port}`,
   });
 });
@@ -1162,11 +1159,9 @@ app.all('/m/:slug', handleMockRequest);
 app.all('/m/:slug/*', handleMockRequest);
 
 // ---------------------------------------------------------------------------
-// Production / Desktop static file serving
+// Production static file serving
 // ---------------------------------------------------------------------------
-const clientDist = process.env.MOCKSHARE_CLIENT_DIST
-  ? path.resolve(process.env.MOCKSHARE_CLIENT_DIST)
-  : path.resolve(process.cwd(), '../client/dist');
+const clientDist = path.resolve(process.cwd(), '../client/dist');
 if (fs.existsSync(clientDist)) {
   const relDist = (path.relative(process.cwd(), clientDist) || '.').replace(/\\/g, '/');
   app.use('/*', serveStatic({ root: relDist }));
@@ -1178,22 +1173,13 @@ if (fs.existsSync(clientDist)) {
 
 let activePort = Number(process.env.PORT ?? readSettings(4783).port);
 let activeServer: ReturnType<typeof serve> | null = null;
-let portChangedCallback: ((port: number) => void) | null = null;
 
-export function startServer(
-  port = activePort,
-  onPortChanged?: (newPort: number) => void
-) {
+export function startServer(port = activePort) {
   activePort = port;
-  if (onPortChanged) {
-    portChangedCallback = onPortChanged;
-  }
   const server = serve({ fetch: app.fetch, port });
   activeServer = server;
   console.log(`MockShare server listening on http://localhost:${port}`);
   return server;
 }
 
-if (process.env.MOCKSHARE_EMBEDDED !== '1') {
-  startServer(readSettings(Number(process.env.PORT ?? 4783)).port);
-}
+startServer(readSettings(Number(process.env.PORT ?? 4783)).port);

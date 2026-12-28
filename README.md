@@ -33,7 +33,7 @@ A local-first **Web & macOS Desktop Mock API Server** with multi-project shareab
 
 - **Backend:** Node.js (`v22+` / `v24`, built-in `node:sqlite`), Hono, `@hono/node-server`, TypeScript
 - **Frontend:** React 19, Vite 6, Tailwind CSS v4, Lucide Icons, TypeScript
-- **Desktop:** Electron + `electron-builder` (macOS Apple Silicon `arm64`)
+- **Desktop:** Tauri v2 (Rust + native OS WebView, `axum`, `rusqlite`, `reqwest`)
 
 ---
 
@@ -53,9 +53,11 @@ mockshare/
 │       ├── settings.ts     # Port & guide settings persistence
 │       ├── sse.ts          # Live request logs broadcaster
 │       └── index.ts        # Management API, mock handler & static serving
-├── electron/               # macOS Electron desktop wrapper
-│   └── main.cjs
-└── package.json            # Root scripts & electron-builder config
+├── src-tauri/              # Tauri v2 Rust desktop app & embedded API server
+│   ├── src/                # Axum API, SQLite, matcher & pass-through engine
+│   ├── Cargo.toml
+│   └── tauri.conf.json
+└── package.json            # Root scripts
 ```
 
 ---
@@ -96,10 +98,10 @@ The server serves both the web dashboard and mock endpoints on `http://localhost
 
 ## Desktop App (macOS, Windows & Linux)
 
-### Run Electron in Dev Mode
+### Run Desktop App in Dev Mode
 
 ```bash
-npm run mac:dev
+npm run tauri:dev
 ```
 
 ### Build Desktop Installers Locally
@@ -144,7 +146,7 @@ Desktop data (SQLite database & `settings.json`) is stored in the OS user data d
 | --- | --- | --- |
 | Web Backend (`server`) | `4783` | Configurable via UI Settings or `server/.env` |
 | Web Frontend (`vite`) | `4784` | Proxies `/api` and `/m` to Web Backend |
-| macOS Desktop (`Electron`) | `4785` | Configurable via UI Settings |
+| Desktop (`Tauri v2`) | `4785` | Configurable via UI Settings |
 
 ---
 

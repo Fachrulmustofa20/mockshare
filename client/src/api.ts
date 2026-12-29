@@ -73,6 +73,26 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ items }),
     }),
+  importEndpoints: (
+    projectId: string,
+    endpoints: {
+      folder: string;
+      method: HttpMethod;
+      path: string;
+      name: string;
+      rules?: {
+        name: string;
+        statusCode: number;
+        responseHeaders: Record<string, string>;
+        responseBody: string;
+        isDefault?: boolean;
+      }[];
+    }[]
+  ) =>
+    request<{ importedCount: number }>(`/api/projects/${projectId}/import`, {
+      method: 'POST',
+      body: JSON.stringify({ endpoints }),
+    }),
   listFolders: (projectId: string) => request<string[]>(`/api/projects/${projectId}/folders`),
   createFolder: (projectId: string, name: string) =>
     request<{ name: string }>(`/api/projects/${projectId}/folders`, {

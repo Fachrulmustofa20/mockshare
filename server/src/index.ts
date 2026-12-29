@@ -404,6 +404,118 @@ app.put('/api/projects/:projectId/endpoints/reorder', async (c) => {
   return c.json({ reordered: true });
 });
 
+app.post('/api/projects/:projectId/import', async (c) => {
+  const userId = c.get('userId');
+  const projectId = c.req.param('projectId');
+  if (!getOwnedProject(projectId, userId)) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const items = Array.isArray(body?.endpoints) ? body.endpoints : null;
+  if (!items || items.length === 0) {
+    return c.json({ error: 'endpoints array is required' }, 400);
+  }
+
+  const maxPosRow = db
+    .prepare('SELECT COALESCE(MAX(position), -1) as maxPos FROM endpoints WHERE project_id = ?')
+    .get(projectId) as { maxPos: number };
+  let position = maxPosRow.maxPos + 1;
+  const now = new Date().toISOString();
+  let importedCount = 0;
+
+  const insertFolder = db.prepare(
+    'INSERT OR IGNORE INTO folders (id, project_id, name, created_at) VALUES (?, ?, ?, ?)'
+  );
+  const insertEndpoint = db.prepare(
+    'INSERT INTO endpoints (id, project_id, folder, position, method, path, name, enabled, passthrough, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?)'
+  );
+  const insertRule = db.prepare(
+    `INSERT INTO response_rules
+      (id, endpoint_id, name, priority, is_default, match_mode, match_headers, match_query, match_body, status_code, response_headers, response_body, delay_enabled, delay_ms, created_at)
+     VALUES (?, ?, ?, ?, ?, 'all', '[]', '[]', '[]', ?, ?, ?, 0, 0, ?)`
+  );
+
+  db.exec('BEGIN');
+  try {
+    for (const raw of items) {
+      if (!raw || typeof raw.path !== 'string') continue;
+      const rawMethod = String(raw.method ?? 'GET').toUpperCase() as HttpMethod;
+      const method = VALID_METHODS.has(rawMethod) ? rawMethod : 'ANY';
+      const normPath = normalizePath(raw.path);
+      const folder = typeof raw.folder === 'string' ? raw.folder.trim() : '';
+      const name =
+        typeof raw.name === 'string' && raw.name.trim()
+          ? raw.name.trim()
+          : `${method} ${normPath}`;
+
+      const epId = randomUUID();
+      insertEndpoint.run(epId, projectId, folder, position++, method, normPath, name, now);
+      if (folder) {
+        insertFolder.run(randomUUID(), projectId, folder, now);
+      }
+
+      const rules = Array.isArray(raw.rules) ? raw.rules : [];
+      if (rules.length > 0) {
+        const hasDefault = rules.some((r: { isDefault?: boolean }) => r?.isDefault === true);
+        rules.forEach((rule: {
+          name?: string;
+          statusCode?: number;
+          responseHeaders?: Record<string, string>;
+          responseBody?: string;
+          isDefault?: boolean;
+        }, idx: number) => {
+          const ruleName =
+            typeof rule?.name === 'string' && rule.name.trim()
+              ? rule.name.trim()
+              : `Example ${idx + 1}`;
+          const statusCode =
+            typeof rule?.statusCode === 'number' && rule.statusCode >= 100 && rule.statusCode <= 599
+              ? Math.round(rule.statusCode)
+              : 200;
+          const headers =
+            rule?.responseHeaders && typeof rule.responseHeaders === 'object'
+              ? rule.responseHeaders
+              : { 'Content-Type': 'application/json' };
+          const respBody = typeof rule?.responseBody === 'string' ? rule.responseBody : '';
+          const isDefault = hasDefault ? (rule?.isDefault === true ? 1 : 0) : idx === 0 ? 1 : 0;
+
+          insertRule.run(
+            randomUUID(),
+            epId,
+            ruleName,
+            idx + 1,
+            isDefault,
+            statusCode,
+            JSON.stringify(headers),
+            respBody,
+            now
+          );
+        });
+      } else {
+        insertRule.run(
+          randomUUID(),
+          epId,
+          'Default Response',
+          1,
+          1,
+          200,
+          JSON.stringify({ 'Content-Type': 'application/json' }),
+          JSON.stringify({ ok: true, message: 'Mock response' }, null, 2),
+          now
+        );
+      }
+      importedCount++;
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return c.json({ error: err instanceof Error ? err.message : 'Import failed' }, 500);
+  }
+
+  return c.json({ importedCount }, 201);
+});
+
 app.get('/api/projects/:projectId/folders', (c) => {
   const userId = c.get('userId');
   const projectId = c.req.param('projectId');

@@ -7,6 +7,7 @@ import {
   Plus,
   Search,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -24,6 +25,7 @@ interface EndpointsSidebarProps {
   shareableBaseUrl: string;
   onSelect: (id: string) => void;
   onAdd: (folder?: string) => void;
+  onImportPostman: () => void;
   onEdit: (ep: Endpoint) => void;
   onDelete: (ep: Endpoint) => void;
   onMoveToFolder: (endpointId: string, folder: string) => void;
@@ -39,6 +41,7 @@ export function EndpointsSidebar({
   shareableBaseUrl,
   onSelect,
   onAdd,
+  onImportPostman,
   onEdit,
   onDelete,
   onMoveToFolder,
@@ -137,13 +140,23 @@ export function EndpointsSidebar({
       data-tour="endpoints-sidebar"
       className="flex h-full flex-col overflow-hidden border-b border-[#E7E5E0] bg-[#FAF9F6] md:border-b-0"
     >
-      <div className="flex items-center justify-between border-b border-[#EFECE6] px-4 py-3">
-        <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[#50514F]/70">
+      <div className="flex items-center justify-between gap-2 border-b border-[#EFECE6] px-4 py-3">
+        <h2 className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wider text-[#50514F]/70">
           Endpoints ({endpoints.length})
         </h2>
-        <Button variant="primary" size="xs" onClick={() => onAdd('')}>
-          <Plus className="h-3 w-3" /> Add
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            variant="secondary"
+            size="xs"
+            onClick={onImportPostman}
+            title="Import Postman Collection (.json)"
+          >
+            <Upload className="h-3 w-3 text-[#247BA0]" /> Import
+          </Button>
+          <Button variant="primary" size="xs" onClick={() => onAdd('')}>
+            <Plus className="h-3 w-3" /> Add
+          </Button>
+        </div>
       </div>
 
       {endpoints.length > 0 && (

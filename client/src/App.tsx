@@ -4,6 +4,7 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { EndpointHeader } from './components/EndpointHeader';
 import { EndpointModal } from './components/EndpointModal';
 import { EndpointsSidebar } from './components/EndpointsSidebar';
+import { ImportPostmanModal } from './components/ImportPostmanModal';
 import { LiveLogsPanel } from './components/LiveLogsPanel';
 import { InteractiveTour } from './components/InteractiveTour';
 import { Navbar } from './components/Navbar';
@@ -51,6 +52,7 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
   const [confirmDeleteEp, setConfirmDeleteEp] = useState<Endpoint | null>(null);
   const [confirmDeleteRule, setConfirmDeleteRule] = useState<ResponseRule | null>(null);
   const [tryItOpen, setTryItOpen] = useState(false);
+  const [importPostmanOpen, setImportPostmanOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [autoSaving, setAutoSaving] = useState(false);
@@ -422,6 +424,7 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
                     setDefaultEndpointFolder(folder);
                     setEndpointModalOpen(true);
                   }}
+                  onImportPostman={() => setImportPostmanOpen(true)}
                   onEdit={(ep) => {
                     setEditingEndpoint(ep);
                     setDefaultEndpointFolder(ep.folder);
@@ -635,6 +638,35 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
         open={settingsOpen}
         activeProjectSlug={activeProject?.slug}
         onClose={() => setSettingsOpen(false)}
+      />
+      <ImportPostmanModal
+        open={importPostmanOpen}
+        activeProject={activeProject}
+        onClose={() => setImportPostmanOpen(false)}
+        onImport={async ({
+          targetMode,
+          newProjectName,
+          newProjectSlug,
+          newProjectDescription,
+          endpoints: importedEndpoints,
+        }) => {
+          let targetProjectId = activeProjectId;
+          if (targetMode === 'new' || !targetProjectId) {
+            const createdProject = await api.createProject({
+              name: newProjectName,
+              slug: newProjectSlug,
+              description: newProjectDescription,
+            });
+            targetProjectId = createdProject.id;
+            await api.importEndpoints(targetProjectId, importedEndpoints);
+            await loadProjects();
+            setActiveProjectId(targetProjectId);
+            await loadProjectData(targetProjectId);
+          } else {
+            await api.importEndpoints(targetProjectId, importedEndpoints);
+            await loadProjectData(targetProjectId);
+          }
+        }}
       />
       <LoadingOverlay visible={autoSaving} label="Saving rule..." />
     </div>

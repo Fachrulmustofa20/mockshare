@@ -12,7 +12,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, patch, put};
+use axum::routing::{any, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::stream::Stream;
@@ -106,6 +106,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/projects/{project_id}/endpoints/reorder",
             put(reorder_endpoints),
+        )
+        .route(
+            "/api/projects/{project_id}/import",
+            post(import_endpoints),
         )
         .route(
             "/api/endpoints/{endpoint_id}",
@@ -663,6 +667,146 @@ async fn reorder_endpoints(
     }
     tx.commit()?;
     Ok(Json(json!({ "reordered": true })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportRuleReq {
+    name: Option<String>,
+    status_code: Option<i64>,
+    response_headers: Option<HashMap<String, String>>,
+    response_body: Option<String>,
+    is_default: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportEndpointReq {
+    folder: Option<String>,
+    method: Option<String>,
+    path: String,
+    name: Option<String>,
+    rules: Option<Vec<ImportRuleReq>>,
+}
+
+#[derive(Deserialize)]
+struct ImportEndpointsReq {
+    endpoints: Option<Vec<ImportEndpointReq>>,
+}
+
+async fn import_endpoints(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<ImportEndpointsReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let items = body
+        .endpoints
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| AppError::bad_request("endpoints array is required"))?;
+
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+
+    let tx = conn.unchecked_transaction()?;
+    let max_pos: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(position), -1) FROM endpoints WHERE project_id = ?",
+        params![project_id],
+        |r| r.get(0),
+    )?;
+    let now = Utc::now().to_rfc3339();
+    let mut imported_count: usize = 0;
+
+    for (position, raw) in (max_pos + 1..).zip(items) {
+        let upper_method = raw
+            .method
+            .unwrap_or_else(|| "GET".to_string())
+            .to_uppercase();
+        let method = if is_valid_method(&upper_method) {
+            upper_method
+        } else {
+            "ANY".to_string()
+        };
+        let norm_path = normalize_path(&raw.path);
+        let folder = raw.folder.unwrap_or_default().trim().to_string();
+        let name = raw
+            .name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("{} {}", method, norm_path));
+        let ep_id = Uuid::new_v4().to_string();
+
+        tx.execute(
+            "INSERT INTO endpoints (id, project_id, folder, position, method, path, name, enabled, passthrough, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?)",
+            params![ep_id, project_id, folder, position, method, norm_path, name, now],
+        )?;
+
+        if !folder.is_empty() {
+            tx.execute(
+                "INSERT OR IGNORE INTO folders (id, project_id, name, created_at) VALUES (?, ?, ?, ?)",
+                params![Uuid::new_v4().to_string(), project_id, folder, now],
+            )?;
+        }
+
+        let rules = raw.rules.unwrap_or_default();
+        if rules.is_empty() {
+            tx.execute(
+                "INSERT INTO response_rules (id, endpoint_id, name, priority, is_default, match_mode, match_headers, match_query, match_body, status_code, response_headers, response_body, delay_enabled, delay_ms, created_at) VALUES (?, ?, ?, 1, 1, 'all', '[]', '[]', '[]', 200, ?, ?, 0, 0, ?)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    ep_id,
+                    "Default Response",
+                    r#"{"Content-Type":"application/json"}"#,
+                    serde_json::to_string_pretty(&json!({ "ok": true, "message": "Mock response" })).unwrap_or_default(),
+                    now
+                ],
+            )?;
+        } else {
+            let has_default = rules.iter().any(|r| r.is_default == Some(true));
+            for (idx, rule) in rules.into_iter().enumerate() {
+                let rule_name = rule
+                    .name
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("Example {}", idx + 1));
+                let status_code = rule
+                    .status_code
+                    .filter(|&c| (100..=599).contains(&c))
+                    .unwrap_or(200);
+                let headers = rule.response_headers.unwrap_or_else(|| {
+                    HashMap::from([("Content-Type".to_string(), "application/json".to_string())])
+                });
+                let headers_json = serde_json::to_string(&headers)
+                    .unwrap_or_else(|_| r#"{"Content-Type":"application/json"}"#.to_string());
+                let resp_body = rule.response_body.unwrap_or_default();
+                let is_default: i64 = if has_default {
+                    if rule.is_default == Some(true) { 1 } else { 0 }
+                } else if idx == 0 {
+                    1
+                } else {
+                    0
+                };
+
+                tx.execute(
+                    "INSERT INTO response_rules (id, endpoint_id, name, priority, is_default, match_mode, match_headers, match_query, match_body, status_code, response_headers, response_body, delay_enabled, delay_ms, created_at) VALUES (?, ?, ?, ?, ?, 'all', '[]', '[]', '[]', ?, ?, ?, 0, 0, ?)",
+                    params![
+                        Uuid::new_v4().to_string(),
+                        ep_id,
+                        rule_name,
+                        (idx as i64) + 1,
+                        is_default,
+                        status_code,
+                        headers_json,
+                        resp_body,
+                        now
+                    ],
+                )?;
+            }
+        }
+        imported_count += 1;
+    }
+
+    tx.commit()?;
+    Ok((StatusCode::CREATED, Json(json!({ "importedCount": imported_count }))))
 }
 
 async fn list_folders(

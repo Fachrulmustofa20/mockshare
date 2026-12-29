@@ -1,6 +1,6 @@
 [package]
 name = "mockshare"
-version = "1.1.0"
+version = "1.2.0"
 description = "Lightweight Web & Desktop Mock API Server with conditional multiple responses and live request logs"
 authors = ["Fachrul Mustofa <https://fachrulmustofa.site/>"]
 license = "PolyForm-Noncommercial-1.0.0"

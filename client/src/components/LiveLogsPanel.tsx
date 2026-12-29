@@ -3,6 +3,7 @@ import { Activity, ArrowUpRight, Layers, Pause, Play, Send, Trash2 } from 'lucid
 import type { RequestLog } from '../types';
 import { MethodBadge } from './MethodBadge';
 import { Button } from './ui/Button';
+import { JsonCodeViewer } from './ui/JsonCode';
 
 function isPassthroughLog(log: RequestLog): boolean {
   const name = log.ruleName ?? '';
@@ -213,9 +214,12 @@ export function LiveLogsPanel({
                   <h4 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#78716C]">
                     Request Headers
                   </h4>
-                  <pre className="max-h-36 overflow-auto rounded-lg border border-[#E5E2DA] bg-[#F7F5F0] p-3 font-mono text-[11px] text-[#292524]">
-                    {JSON.stringify(selectedLog.requestHeaders, null, 2)}
-                  </pre>
+                  <JsonCodeViewer
+                    value={JSON.stringify(selectedLog.requestHeaders, null, 2)}
+                    pretty
+                    emptyText="{}"
+                    className="max-h-40"
+                  />
                 </div>
 
                 {Object.keys(selectedLog.requestQuery).length > 0 && (
@@ -223,9 +227,12 @@ export function LiveLogsPanel({
                     <h4 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#78716C]">
                       Query Parameters
                     </h4>
-                    <pre className="max-h-28 overflow-auto rounded-lg border border-[#E5E2DA] bg-[#F7F5F0] p-3 font-mono text-[11px] text-[#247BA0]">
-                      {JSON.stringify(selectedLog.requestQuery, null, 2)}
-                    </pre>
+                    <JsonCodeViewer
+                      value={JSON.stringify(selectedLog.requestQuery, null, 2)}
+                      pretty
+                      emptyText="{}"
+                      className="max-h-32"
+                    />
                   </div>
                 )}
 
@@ -234,9 +241,12 @@ export function LiveLogsPanel({
                     <h4 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#78716C]">
                       Request Body
                     </h4>
-                    <pre className="max-h-40 overflow-auto rounded-lg border border-[#E5E2DA] bg-[#F7F5F0] p-3 font-mono text-[11px] text-[#57534E]">
-                      {selectedLog.requestBody}
-                    </pre>
+                    <JsonCodeViewer
+                      value={selectedLog.requestBody}
+                      pretty
+                      emptyText="(empty)"
+                      className="max-h-52"
+                    />
                   </div>
                 )}
 
@@ -244,9 +254,12 @@ export function LiveLogsPanel({
                   <h4 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#78716C]">
                     Response Body
                   </h4>
-                  <pre className="max-h-52 overflow-auto rounded-lg border border-[#E5E2DA] bg-white p-3 font-mono text-[11px] text-[#292524]">
-                    {selectedLog.responseBody || '(empty)'}
-                  </pre>
+                  <JsonCodeViewer
+                    value={selectedLog.responseBody || ''}
+                    pretty
+                    emptyText="(empty)"
+                    className="max-h-60"
+                  />
                 </div>
               </div>
             ) : (

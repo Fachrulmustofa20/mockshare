@@ -1,18 +1,22 @@
 # MockShare
 
-A local-first **Web & macOS Desktop Mock API Server** with multi-project shareable URLs, folder organization, conditional multiple responses, simulated latency, and real-time request logs.
+A local-first **Web & Cross-Platform Desktop (macOS, Windows & Linux) Mock API Server and HTTP Client** with multi-project shareable URLs, LAN sharing, Postman/cURL import & export, pass-through proxying, conditional multiple responses, and real-time request logs.
 
 ---
 
 ## Features
 
-- **Multi-Project & Shareable URLs**
+- **Multi-Project, Shareable URLs & LAN Sharing**
   - Organize mock APIs into separate projects, each with its own Base URL (`/m/<slug>`).
   - Copy full endpoint URLs or ready-to-run `cURL` commands directly from the endpoint header.
-- **Folders & Drag-and-Drop**
+  - **Share on Same Wi-Fi / LAN** using your detected local IP address so mobile apps or teammates on the same network can hit your local mock endpoints.
+- **Pass-Through Proxying**
+  - Set an optional **Pass-Through URL** per project to forward unmatched requests to a real upstream API.
+- **Folders, Drag-and-Drop & Postman / cURL Import & Export**
   - Categorize endpoints into collapsible folders (create, rename, and delete with confirmation when a folder contains endpoints).
   - Drag and drop endpoints to reorder them or move them into/out of folders.
-  - Resizable endpoints sidebar and response rules panels, plus a top-left toggle button to hide/show the sidebar.
+  - Resizable sidebars and response rules panels, plus a toggle button to hide/show the sidebar.
+  - Import endpoints or HTTP requests from **Postman Collections** or **cURL commands**, and export them back as Postman Collection JSON.
 - **Dynamic Routing & Multiple Response Rules**
   - Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, and `ANY`, including path parameters (`/users/:id`) and wildcards (`/files/*`).
   - Define multiple response rules per endpoint evaluated by **Priority** (`#1` highest) with an optional **Default Fallback** rule.
@@ -20,12 +24,62 @@ A local-first **Web & macOS Desktop Mock API Server** with multi-project shareab
 - **Custom Responses & Optional Latency**
   - Configure custom HTTP status codes, response headers, and response bodies (with built-in JSON formatting).
   - Optional **Simulate Delay** (`0–30000 ms`, disabled by default) per rule.
+- **Built-in HTTP Client**
+  - Switch between **Mock Server** and **HTTP Client** workspaces directly from the navbar.
+  - Save and organize requests into folders, or paste a `cURL` command into the URL bar to auto-fill method, URL, params, auth, headers, and body.
+  - Supports **Auth** (`None`, `Bearer Token`, `Basic Auth`), **Body** (`none`, `json`, `raw`, `x-www-form-urlencoded`), and **Environments** with `{{variable}}` interpolation (including `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$guid}}`).
+  - Run **Pre-request** and **Test Scripts** (`pm.test`, `pm.expect`, `pm.environment`, `console.log`) and view response body, headers, test results, and console logs.
+  - **Save as Mock Example**: convert any live HTTP Client response directly into a Mock Endpoint & Response Rule.
 - **Built-in Tester & Live Request Logs**
-  - Test endpoints directly from the dashboard with **Test Request** (supports `none`, `JSON`, `raw (Text)`, and `x-www-form-urlencoded`, auto-saving unsaved rule edits).
-  - Inspect incoming requests in real time via **Live Logs** (Server-Sent Events).
+  - Test mock endpoints directly from the dashboard with **Test Request** (supports `none`, `JSON`, `raw (Text)`, and `x-www-form-urlencoded`, auto-saving unsaved rule edits).
+  - Inspect incoming mock requests and HTTP Client traffic in real time via **Live Logs** (Server-Sent Events).
 - **Configurable Port & Interactive Guide**
-  - Update the server port from the **Settings** modal in the top-right corner (persisted for both Web and macOS Desktop).
+  - Update the server port from the **Settings** modal in the top-right corner (persisted for both Web and Desktop).
   - Built-in interactive spotlight tour for first-time users (re-openable via the `?` button).
+
+---
+
+## Installation (Desktop App)
+
+Download the latest installer for your operating system from the [GitHub Releases](https://github.com/Fachrulmustofa20/mockshare/releases) page.
+
+### macOS
+
+1. Download `MockShare_<version>_aarch64.dmg` (or `MockShare_<version>_aarch64.app.tar.gz`).
+2. Open the `.dmg` file and drag **MockShare.app** into your **Applications** folder (or extract the `.app.tar.gz` and move `MockShare.app` to `/Applications`).
+3. **First-time launch (Gatekeeper):** Because the build is unsigned, macOS may block opening the app. Right-click **MockShare.app** → **Open**, or run:
+   ```bash
+   xattr -cr /Applications/MockShare.app
+   ```
+
+### Windows
+
+1. Download the `.exe` (NSIS installer) or `.msi` installer from Releases.
+2. Double-click the installer and follow the setup wizard.
+   > **Note (Windows SmartScreen):** If Windows Defender SmartScreen displays *"Windows protected your PC"*, click **More info** → **Run anyway**.
+3. Launch **MockShare** from the Start Menu or Desktop shortcut. *(Requires Microsoft Edge WebView2 Runtime, which is pre-installed on Windows 10/11.)*
+
+### Linux
+
+Choose the package format for your distribution:
+
+- **Debian / Ubuntu (`.deb`):**
+  ```bash
+  sudo apt-get install ./MockShare_*.deb
+  ```
+  *(Or `sudo dpkg -i MockShare_*.deb && sudo apt-get install -f`)*
+
+- **Fedora / RHEL (`.rpm`):**
+  ```bash
+  sudo dnf install ./MockShare-*.rpm
+  ```
+
+- **Universal (`.AppImage`):**
+  ```bash
+  chmod +x MockShare_*.AppImage
+  ./MockShare_*.AppImage
+  ```
+  *(On Ubuntu 22.04+, you may need `sudo apt-get install -y libfuse2` to run AppImages.)*
 
 ---
 
@@ -96,24 +150,40 @@ The server serves both the web dashboard and mock endpoints on `http://localhost
 
 ---
 
-## Desktop App (macOS, Windows & Linux)
+## Desktop App (Build from Source)
+
+### Prerequisites
+
+- **Node.js `>= 22.5`** & **npm**
+- **Rust (stable)** via [rustup](https://rustup.rs/)
+- **Platform-specific dependencies:**
+  - **macOS:** Xcode Command Line Tools (`xcode-select --install`)
+  - **Windows:** [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) (*Desktop development with C++*) and WebView2
+  - **Linux (Debian/Ubuntu):**
+    ```bash
+    sudo apt-get update
+    sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+    ```
 
 ### Run Desktop App in Dev Mode
 
 ```bash
+npm install
+npm --prefix server install
+npm --prefix client install
 npm run tauri:dev
 ```
 
 ### Build Desktop Installers Locally
 
 ```bash
-# macOS (.dmg & .zip)
+# macOS (.app & .dmg)
 npm run mac:build
 
-# Windows (.exe NSIS & portable — run on Windows or with Wine)
+# Windows (.exe NSIS & .msi — run on Windows)
 npm run win:build
 
-# Linux (.AppImage, .deb & .tar.gz — run on Linux)
+# Linux (.AppImage, .deb & .rpm — run on Linux)
 npm run linux:build
 ```
 
@@ -122,21 +192,16 @@ npm run linux:build
 This repository includes [.github/workflows/release.yml](./.github/workflows/release.yml), which automatically builds native **macOS**, **Windows**, and **Linux** installers on GitHub's runners whenever you push a version tag:
 
 ```bash
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
-All generated installers (`.dmg`, `.zip`, `.exe`, `.AppImage`, `.deb`, `.tar.gz`) are automatically attached to the GitHub Release.
+All generated installers (`.dmg`, `.app.tar.gz`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) are automatically attached to the GitHub Release.
 
 Desktop data (SQLite database & `settings.json`) is stored in the OS user data directory:
 - **macOS:** `~/Library/Application Support/MockShare/data/`
 - **Windows:** `%APPDATA%\MockShare\data\`
 - **Linux:** `~/.config/MockShare/data/`
-
-> **Note (macOS Gatekeeper):** Since the local build is unsigned, if macOS blocks opening the app, right-click `MockShare.app` → **Open**, or run:
-> ```bash
-> xattr -cr /Applications/MockShare.app
-> ```
 
 ---
 

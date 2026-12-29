@@ -8,6 +8,7 @@ import {
   Play,
   Plus,
   Save,
+  Search,
   Sparkles,
   Trash2,
   XCircle,
@@ -33,6 +34,7 @@ import { Button } from './ui/Button';
 import { Dropdown } from './ui/Dropdown';
 import { EnvInput } from './ui/EnvInput';
 import { Input } from './ui/Input';
+import { JsonCodeEditor, JsonCodeViewer } from './ui/JsonCode';
 import { LoadingOverlay } from './ui/LoadingOverlay';
 import { ResizeHandle } from './ui/ResizeHandle';
 
@@ -53,6 +55,21 @@ interface HttpClientPanelProps {
 
 type ReqTab = 'params' | 'auth' | 'headers' | 'body' | 'scripts';
 type RespTab = 'body' | 'headers' | 'tests' | 'console';
+
+interface TempResponseSnapshot {
+  response: HttpExecuteResponse | null;
+  testResults: ScriptTestResult[];
+  consoleLogs: string[];
+  scriptError: string | null;
+}
+
+// Temporary in-memory cache (cleared automatically when the app closes; never persisted to disk)
+const tempResponseCache = new Map<string, TempResponseSnapshot>();
+const tempLastRequestByProject = new Map<string, string>();
+
+function getTempCacheKey(projectId: string, requestId: string): string {
+  return requestId || `__draft__:${projectId}`;
+}
 
 function emptyDraft(): Omit<SavedHttpRequest, 'id' | 'projectId' | 'createdAt' | 'updatedAt'> {
   return {
@@ -123,6 +140,7 @@ export function HttpClientPanel({
   const [consoleLogs, setConsoleLogs] = useState<string[]>([]);
   const [scriptError, setScriptError] = useState<string | null>(null);
   const [prettyBody, setPrettyBody] = useState(true);
+  const [respSearch, setRespSearch] = useState('');
   const [copiedResp, setCopiedResp] = useState(false);
   const [envModalOpen, setEnvModalOpen] = useState(false);
   const [saveMockOpen, setSaveMockOpen] = useState(false);
@@ -144,15 +162,19 @@ export function HttpClientPanel({
     setFolders(folderList);
     setEnvironments(envs);
     if (reqs.length > 0 && !activeRequestId) {
-      loadRequestIntoEditor(reqs[0]);
+      const rememberedId = tempLastRequestByProject.get(projectId);
+      const target = (rememberedId ? reqs.find((r) => r.id === rememberedId) : null) ?? reqs[0];
+      loadRequestIntoEditor(target);
     }
   };
 
   useEffect(() => {
     setActiveRequestId('');
-    setResponse(null);
-    setTestResults([]);
-    setConsoleLogs([]);
+    const cachedDraft = tempResponseCache.get(getTempCacheKey(projectId, ''));
+    setResponse(cachedDraft?.response ?? null);
+    setTestResults(cachedDraft?.testResults ?? []);
+    setConsoleLogs(cachedDraft?.consoleLogs ?? []);
+    setScriptError(cachedDraft?.scriptError ?? null);
     loadWorkspace();
   }, [projectId]);
 
@@ -164,6 +186,9 @@ export function HttpClientPanel({
 
   const loadRequestIntoEditor = (req: SavedHttpRequest) => {
     setActiveRequestId(req.id);
+    if (projectId) {
+      tempLastRequestByProject.set(projectId, req.id);
+    }
     setFolder(req.folder || '');
     setName(req.name);
     setMethod(req.method || 'GET');
@@ -175,15 +200,19 @@ export function HttpClientPanel({
     setBody(req.body || '');
     setPreRequestScript(req.preRequestScript || '');
     setTestScript(req.testScript || '');
-    setResponse(null);
-    setTestResults([]);
-    setConsoleLogs([]);
-    setScriptError(null);
+    const cached = tempResponseCache.get(getTempCacheKey(projectId, req.id));
+    setResponse(cached?.response ?? null);
+    setTestResults(cached?.testResults ?? []);
+    setConsoleLogs(cached?.consoleLogs ?? []);
+    setScriptError(cached?.scriptError ?? null);
   };
 
   const resetToNewDraft = (targetFolder = '') => {
     const d = emptyDraft();
     setActiveRequestId('');
+    if (projectId) {
+      tempLastRequestByProject.delete(projectId);
+    }
     setFolder(targetFolder);
     setName(d.name);
     setMethod(d.method);
@@ -195,10 +224,11 @@ export function HttpClientPanel({
     setBody(d.body);
     setPreRequestScript(d.preRequestScript);
     setTestScript(d.testScript);
-    setResponse(null);
-    setTestResults([]);
-    setConsoleLogs([]);
-    setScriptError(null);
+    const cached = tempResponseCache.get(getTempCacheKey(projectId, ''));
+    setResponse(cached?.response ?? null);
+    setTestResults(cached?.testResults ?? []);
+    setConsoleLogs(cached?.consoleLogs ?? []);
+    setScriptError(cached?.scriptError ?? null);
   };
 
   const activeEnv = useMemo(
@@ -365,6 +395,8 @@ export function HttpClientPanel({
       setResponse(execRes);
 
       // 4. Run Post-response (Tests) Script
+      let nextTests: ScriptTestResult[] = [];
+      let nextScriptError: string | null = null;
       if (testScript.trim() && execRes.ok) {
         const testRes = executePmScript(testScript, {
           phase: 'test',
@@ -378,17 +410,25 @@ export function HttpClientPanel({
           response: execRes,
         });
         currentVars = testRes.envVars;
-        setTestResults(testRes.tests);
+        nextTests = testRes.tests;
+        setTestResults(nextTests);
         allLogs.push(...testRes.logs);
         if (testRes.error) {
-          setScriptError(`Tests Script Error: ${testRes.error}`);
+          nextScriptError = `Tests Script Error: ${testRes.error}`;
+          setScriptError(nextScriptError);
         }
       }
 
       setConsoleLogs(allLogs);
+      tempResponseCache.set(getTempCacheKey(projectId, activeRequestId), {
+        response: execRes,
+        testResults: nextTests,
+        consoleLogs: allLogs,
+        scriptError: nextScriptError,
+      });
       await persistEnvUpdates(currentVars);
     } catch (err) {
-      setResponse({
+      const errResp: HttpExecuteResponse = {
         ok: false,
         status: 0,
         statusText: 'Error',
@@ -397,6 +437,13 @@ export function HttpClientPanel({
         durationMs: 0,
         sizeBytes: 0,
         error: err instanceof Error ? err.message : 'Request failed',
+      };
+      setResponse(errResp);
+      tempResponseCache.set(getTempCacheKey(projectId, activeRequestId), {
+        response: errResp,
+        testResults: [],
+        consoleLogs: [],
+        scriptError: null,
       });
     } finally {
       setSending(false);
@@ -457,6 +504,7 @@ export function HttpClientPanel({
         onNewRequest={(targetFolder = '') => resetToNewDraft(targetFolder)}
         onDeleteRequest={async (req) => {
           await api.deleteHttpRequest(req.id);
+          tempResponseCache.delete(getTempCacheKey(projectId, req.id));
           setSavedRequests((prev) => prev.filter((item) => item.id !== req.id));
           if (activeRequestId === req.id) resetToNewDraft('');
         }}
@@ -771,10 +819,14 @@ export function HttpClientPanel({
                       This request does not have a body.
                     </p>
                   ) : (
-                    <textarea
+                    <JsonCodeEditor
                       value={body}
-                      onChange={(e) => setBody(e.target.value)}
-                      className="flex-1 resize-none rounded-lg border border-[#E2DFD7] bg-[#FAF9F6] p-3 font-mono text-xs text-[#50514F] focus:border-[#247BA0] focus:bg-white focus:outline-none"
+                      onChange={setBody}
+                      highlightJson={bodyType === 'json'}
+                      placeholder={
+                        bodyType === 'json' ? '{\n  "key": "value"\n}' : 'Enter request body...'
+                      }
+                      className="min-h-[160px] flex-1"
                     />
                   )}
                 </div>
@@ -965,39 +1017,58 @@ export function HttpClientPanel({
                 </div>
               ) : respTab === 'body' ? (
                 <div className="flex h-full flex-col gap-2">
-                  <div className="flex items-center justify-end gap-2">
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => setPrettyBody((p) => !p)}
-                    >
-                      {prettyBody ? 'Raw' : 'Pretty JSON'}
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => {
-                        navigator.clipboard.writeText(formattedResponseBody);
-                        setCopiedResp(true);
-                        setTimeout(() => setCopiedResp(false), 1500);
-                      }}
-                    >
-                      {copiedResp ? (
-                        <Check className="h-3 w-3 text-[#70C1B3]" />
-                      ) : (
-                        <Copy className="h-3 w-3" />
-                      )}
-                      {copiedResp ? 'Copied' : 'Copy'}
-                    </Button>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="relative flex-1 max-w-xs">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#50514F]/45" />
+                      <input
+                        type="text"
+                        value={respSearch}
+                        onChange={(e) => setRespSearch(e.target.value)}
+                        placeholder="Search in response..."
+                        className="w-full rounded-lg border border-[#E2DFD7] bg-white py-1 pl-7 pr-2.5 text-xs text-[#50514F] placeholder:text-[#50514F]/45 focus:border-[#247BA0] focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => setPrettyBody((p) => !p)}
+                      >
+                        {prettyBody ? 'Raw' : 'Pretty JSON'}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => {
+                          navigator.clipboard.writeText(formattedResponseBody);
+                          setCopiedResp(true);
+                          setTimeout(() => setCopiedResp(false), 1500);
+                        }}
+                      >
+                        {copiedResp ? (
+                          <Check className="h-3 w-3 text-[#70C1B3]" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        {copiedResp ? 'Copied' : 'Copy'}
+                      </Button>
+                    </div>
                   </div>
-                  <pre className="flex-1 overflow-auto rounded-xl border border-[#E7E5E0] bg-white p-3.5 font-mono text-xs text-[#1C1917]">
-                    {formattedResponseBody || '(empty response)'}
-                  </pre>
+                  <JsonCodeViewer
+                    value={response.body}
+                    pretty={prettyBody}
+                    searchQuery={respSearch}
+                    emptyText="(empty response)"
+                    className="flex-1"
+                  />
                 </div>
               ) : respTab === 'headers' ? (
-                <pre className="overflow-auto rounded-xl border border-[#E7E5E0] bg-white p-3.5 font-mono text-xs text-[#50514F]">
-                  {JSON.stringify(response.headers, null, 2)}
-                </pre>
+                <JsonCodeViewer
+                  value={JSON.stringify(response.headers, null, 2)}
+                  pretty
+                  emptyText="{}"
+                  className="h-full"
+                />
               ) : respTab === 'tests' ? (
                 testResults.length === 0 ? (
                   <p className="text-xs text-[#50514F]/60">No pm.test() assertions ran.</p>

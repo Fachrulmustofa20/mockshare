@@ -1,5 +1,6 @@
 use crate::models::{
-    BodyCondition, Endpoint, HeaderCondition, Project, QueryCondition, RequestLog, ResponseRule,
+    BodyCondition, Endpoint, Environment, HeaderCondition, HttpAuthConfig, KeyValueItem, Project,
+    QueryCondition, RequestLog, ResponseRule, SavedHttpRequest,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, Row};
@@ -73,6 +74,7 @@ pub fn open_and_init_db(data_dir: &Path) -> rusqlite::Result<Connection> {
         CREATE TABLE IF NOT EXISTS request_logs (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'mock',
             endpoint_id TEXT,
             rule_id TEXT,
             rule_name TEXT,
@@ -95,6 +97,48 @@ pub fn open_and_init_db(data_dir: &Path) -> rusqlite::Result<Connection> {
         CREATE INDEX IF NOT EXISTS idx_endpoints_project ON endpoints(project_id);
         CREATE INDEX IF NOT EXISTS idx_rules_endpoint ON response_rules(endpoint_id, priority);
         CREATE INDEX IF NOT EXISTS idx_logs_project_created ON request_logs(project_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS environments (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            variables TEXT NOT NULL DEFAULT '[]',
+            is_active INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS http_folders (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(project_id, name),
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS http_requests (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            folder TEXT NOT NULL DEFAULT '',
+            position INTEGER NOT NULL DEFAULT 0,
+            name TEXT NOT NULL,
+            method TEXT NOT NULL DEFAULT 'GET',
+            url TEXT NOT NULL DEFAULT '',
+            params TEXT NOT NULL DEFAULT '[]',
+            headers TEXT NOT NULL DEFAULT '[]',
+            auth TEXT NOT NULL DEFAULT '{}',
+            body_type TEXT NOT NULL DEFAULT 'none',
+            body TEXT NOT NULL DEFAULT '',
+            pre_request_script TEXT NOT NULL DEFAULT '',
+            test_script TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_envs_project ON environments(project_id);
+        CREATE INDEX IF NOT EXISTS idx_http_reqs_project ON http_requests(project_id, created_at ASC);
         ",
     )?;
 
@@ -105,6 +149,8 @@ pub fn open_and_init_db(data_dir: &Path) -> rusqlite::Result<Connection> {
     ensure_column(&conn, "endpoints", "folder", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(&conn, "endpoints", "position", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(&conn, "endpoints", "passthrough", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(&conn, "http_requests", "position", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(&conn, "request_logs", "source", "TEXT NOT NULL DEFAULT 'mock'")?;
 
     Ok(conn)
 }
@@ -185,6 +231,7 @@ pub fn map_log(row: &Row<'_>) -> rusqlite::Result<RequestLog> {
     Ok(RequestLog {
         id: row.get("id")?,
         project_id: row.get("project_id")?,
+        source: row.get::<_, Option<String>>("source")?.unwrap_or_else(|| "mock".to_string()),
         endpoint_id: row.get("endpoint_id")?,
         rule_id: row.get("rule_id")?,
         rule_name: row.get("rule_name")?,
@@ -201,6 +248,42 @@ pub fn map_log(row: &Row<'_>) -> rusqlite::Result<RequestLog> {
         duration_ms: row.get::<_, Option<i64>>("duration_ms")?.unwrap_or(0),
         matched: row.get::<_, i64>("matched")? != 0,
         created_at: row.get("created_at")?,
+    })
+}
+
+pub fn map_environment(row: &Row<'_>) -> rusqlite::Result<Environment> {
+    let vars_raw: String = row.get("variables")?;
+    Ok(Environment {
+        id: row.get("id")?,
+        project_id: row.get("project_id")?,
+        name: row.get("name")?,
+        variables: serde_json::from_str::<Vec<KeyValueItem>>(&vars_raw).unwrap_or_default(),
+        is_active: row.get::<_, i64>("is_active")? != 0,
+        created_at: row.get("created_at")?,
+    })
+}
+
+pub fn map_http_request(row: &Row<'_>) -> rusqlite::Result<SavedHttpRequest> {
+    let params_raw: String = row.get("params")?;
+    let headers_raw: String = row.get("headers")?;
+    let auth_raw: String = row.get("auth")?;
+    Ok(SavedHttpRequest {
+        id: row.get("id")?,
+        project_id: row.get("project_id")?,
+        folder: row.get::<_, Option<String>>("folder")?.unwrap_or_default(),
+        position: row.get::<_, Option<i64>>("position")?.unwrap_or(0),
+        name: row.get("name")?,
+        method: row.get("method")?,
+        url: row.get::<_, Option<String>>("url")?.unwrap_or_default(),
+        params: serde_json::from_str::<Vec<KeyValueItem>>(&params_raw).unwrap_or_default(),
+        headers: serde_json::from_str::<Vec<KeyValueItem>>(&headers_raw).unwrap_or_default(),
+        auth: serde_json::from_str::<HttpAuthConfig>(&auth_raw).unwrap_or_default(),
+        body_type: row.get::<_, Option<String>>("body_type")?.unwrap_or_else(|| "none".to_string()),
+        body: row.get::<_, Option<String>>("body")?.unwrap_or_default(),
+        pre_request_script: row.get::<_, Option<String>>("pre_request_script")?.unwrap_or_default(),
+        test_script: row.get::<_, Option<String>>("test_script")?.unwrap_or_default(),
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
     })
 }
 

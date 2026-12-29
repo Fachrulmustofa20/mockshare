@@ -7,9 +7,19 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { db, mapEndpoint, mapLog, mapProject, mapRule, seedDemoProjectForUser } from './db.js';
+import {
+  db,
+  mapEndpoint,
+  mapEnvironment,
+  mapHttpRequest,
+  mapLog,
+  mapProject,
+  mapRule,
+  seedDemoProjectForUser,
+} from './db.js';
 import { localWorkspaceMiddleware } from './auth.js';
 import { findBestMatchingEndpoint, normalizePath, selectMatchingRule } from './matcher.js';
 import { readSettings, writeSettings } from './settings.js';
@@ -79,6 +89,23 @@ function getOwnedRule(ruleId: string, userId: string) {
     .get(ruleId, userId) as Record<string, unknown> | undefined;
 }
 
+function detectLocalIp(): string {
+  const nets = os.networkInterfaces();
+  let fallback = '';
+  for (const [name, addrs] of Object.entries(nets)) {
+    if (!addrs) continue;
+    for (const addr of addrs) {
+      if (addr.family === 'IPv4' && !addr.internal) {
+        if (name === 'en0' || name === 'eth0' || name === 'wlan0') {
+          return addr.address;
+        }
+        if (!fallback) fallback = addr.address;
+      }
+    }
+  }
+  return fallback;
+}
+
 app.get('/api/settings', (c) => {
   const settings = readSettings(activePort);
   return c.json({
@@ -86,6 +113,7 @@ app.get('/api/settings', (c) => {
     isDesktop: false,
     guideSeen: Boolean(settings.guideSeen),
     defaultPassthroughUrl: settings.defaultPassthroughUrl ?? '',
+    localIp: detectLocalIp(),
   });
 });
 
@@ -783,9 +811,12 @@ app.get('/api/projects/:projectId/logs', (c) => {
     return c.json({ error: 'Project not found' }, 404);
   }
   const limit = Math.min(Number(c.req.query('limit') ?? 100), 500);
+  const source = c.req.query('source') === 'http_client' ? 'http_client' : 'mock';
   const rows = db
-    .prepare('SELECT * FROM request_logs WHERE project_id = ? ORDER BY created_at DESC LIMIT ?')
-    .all(projectId, limit) as Record<string, unknown>[];
+    .prepare(
+      'SELECT * FROM request_logs WHERE project_id = ? AND source = ? ORDER BY created_at DESC LIMIT ?'
+    )
+    .all(projectId, source, limit) as Record<string, unknown>[];
   return c.json(rows.map(mapLog));
 });
 
@@ -795,7 +826,8 @@ app.delete('/api/projects/:projectId/logs', (c) => {
   if (!getOwnedProject(projectId, userId)) {
     return c.json({ error: 'Project not found' }, 404);
   }
-  db.prepare('DELETE FROM request_logs WHERE project_id = ?').run(projectId);
+  const source = c.req.query('source') === 'http_client' ? 'http_client' : 'mock';
+  db.prepare('DELETE FROM request_logs WHERE project_id = ? AND source = ?').run(projectId, source);
   return c.json({ cleared: true });
 });
 
@@ -805,8 +837,10 @@ app.get('/api/projects/:projectId/logs/stream', (c) => {
   if (!getOwnedProject(projectId, userId)) {
     return c.json({ error: 'Project not found' }, 404);
   }
+  const source = c.req.query('source') === 'http_client' ? 'http_client' : 'mock';
   return streamSSE(c, async (stream) => {
     const unsubscribe = subscribeProjectLogs(projectId, (log) => {
+      if ((log.source ?? 'mock') !== source) return;
       stream.writeSSE({
         event: 'log',
         data: JSON.stringify(log),
@@ -827,6 +861,531 @@ app.get('/api/projects/:projectId/logs/stream', (c) => {
       stream.onAbort(() => resolve());
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// HTTP Client: Execute Proxy, Environments & Saved Requests
+// ---------------------------------------------------------------------------
+app.post('/api/http-client/execute', async (c) => {
+  const userId = c.get('userId');
+  const body = await c.req.json().catch(() => null);
+  const projectId = typeof body?.projectId === 'string' ? body.projectId.trim() : '';
+  const url = typeof body?.url === 'string' ? body.url.trim() : '';
+  if (!url || !/^https?:\/\//i.test(url)) {
+    return c.json({ error: 'Valid http:// or https:// URL is required' }, 400);
+  }
+
+  const method = typeof body?.method === 'string' ? body.method.toUpperCase() : 'GET';
+  const rawHeaders =
+    body?.headers && typeof body.headers === 'object'
+      ? (body.headers as Record<string, string>)
+      : {};
+  const reqBody = typeof body?.body === 'string' ? body.body : '';
+  const bodyBuf =
+    method !== 'GET' && method !== 'HEAD' && reqBody.length > 0
+      ? Buffer.from(reqBody, 'utf-8')
+      : null;
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(url);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Invalid URL' }, 400);
+  }
+
+  const forwardHeaders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    const lower = k.toLowerCase();
+    if (
+      lower === 'host' ||
+      lower === 'connection' ||
+      lower === 'content-length' ||
+      lower === 'transfer-encoding' ||
+      lower === 'accept-encoding'
+    ) {
+      continue;
+    }
+    forwardHeaders[k] = String(v);
+  }
+  if (bodyBuf) {
+    forwardHeaders['content-length'] = String(bodyBuf.byteLength);
+  }
+
+  const start = Date.now();
+  const isHttps = parsedUrl.protocol === 'https:';
+  const client = isHttps ? https : http;
+
+  const result = await new Promise<{
+    ok: boolean;
+    status: number;
+    statusText: string;
+    headers: Record<string, string>;
+    body: string;
+    durationMs: number;
+    sizeBytes: number;
+    error?: string;
+  }>((resolve) => {
+    const req = client.request(
+      {
+        protocol: parsedUrl.protocol,
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port ? Number(parsedUrl.port) : isHttps ? 443 : 80,
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method,
+        headers: forwardHeaders,
+        timeout: 60000,
+        ...(isHttps ? { rejectUnauthorized: false } : {}),
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer | string) => {
+          chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+        });
+        res.on('end', () => {
+          const rawBuf = Buffer.concat(chunks);
+          const rawEnc = res.headers['content-encoding'];
+          const encStr = Array.isArray(rawEnc) ? rawEnc[0] : rawEnc;
+          const { buffer: finalBuf } = decompressBodyIfNeeded(rawBuf, encStr);
+          const respHeaders: Record<string, string> = {};
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (v !== undefined) {
+              respHeaders[k] = Array.isArray(v) ? v.join(', ') : v;
+            }
+          }
+          resolve({
+            ok: true,
+            status: res.statusCode ?? 200,
+            statusText: res.statusMessage ?? '',
+            headers: respHeaders,
+            body: finalBuf.toString('utf-8'),
+            durationMs: Date.now() - start,
+            sizeBytes: finalBuf.byteLength,
+          });
+        });
+        res.on('error', (err) => {
+          resolve({
+            ok: false,
+            status: 0,
+            statusText: 'Network Error',
+            headers: {},
+            body: '',
+            durationMs: Date.now() - start,
+            sizeBytes: 0,
+            error: err.message,
+          });
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Request timed out after 60000ms'));
+    });
+    req.on('error', (err) => {
+      resolve({
+        ok: false,
+        status: 0,
+        statusText: 'Network Error',
+        headers: {},
+        body: '',
+        durationMs: Date.now() - start,
+        sizeBytes: 0,
+        error: err.message,
+      });
+    });
+    if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+
+  if (projectId && getOwnedProject(projectId, userId)) {
+    const logId = randomUUID();
+    const createdAt = new Date().toISOString();
+    const ruleName = result.ok
+      ? `HTTP Client -> ${url}`
+      : `HTTP Client Failed -> ${url}`;
+    const loggedBody = result.ok ? result.body : (result.error ?? 'Network Error');
+    db.prepare(
+      `INSERT INTO request_logs
+        (id, project_id, source, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at)
+       VALUES (?, ?, 'http_client', NULL, NULL, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, 0, ?, ?, ?)`
+    ).run(
+      logId,
+      projectId,
+      ruleName,
+      method,
+      parsedUrl.pathname || '/',
+      url,
+      JSON.stringify(rawHeaders),
+      reqBody,
+      result.status,
+      JSON.stringify(result.headers),
+      loggedBody,
+      result.durationMs,
+      result.ok ? 1 : 0,
+      createdAt
+    );
+    db.prepare(
+      `DELETE FROM request_logs WHERE project_id = ? AND source = 'http_client' AND id NOT IN (
+        SELECT id FROM request_logs WHERE project_id = ? AND source = 'http_client' ORDER BY created_at DESC LIMIT 500
+      )`
+    ).run(projectId, projectId);
+    const logEntry = mapLog(
+      db.prepare('SELECT * FROM request_logs WHERE id = ?').get(logId) as Record<string, unknown>
+    );
+    broadcastProjectLog(logEntry);
+  }
+
+  return c.json(result);
+});
+
+app.get('/api/projects/:projectId/environments', (c) => {
+  const userId = c.get('userId');
+  const projectId = c.req.param('projectId');
+  if (!getOwnedProject(projectId, userId)) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+  const rows = db
+    .prepare('SELECT * FROM environments WHERE project_id = ? ORDER BY created_at ASC')
+    .all(projectId) as Record<string, unknown>[];
+  return c.json(rows.map(mapEnvironment));
+});
+
+app.post('/api/projects/:projectId/environments', async (c) => {
+  const userId = c.get('userId');
+  const projectId = c.req.param('projectId');
+  if (!getOwnedProject(projectId, userId)) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+  const body = await c.req.json().catch(() => ({}));
+  const id = randomUUID();
+  const name =
+    typeof body.name === 'string' && body.name.trim()
+      ? body.name.trim()
+      : 'Default Environment';
+  const variables = JSON.stringify(Array.isArray(body.variables) ? body.variables : []);
+  const isActive = body.isActive === true ? 1 : 0;
+  const now = new Date().toISOString();
+
+  if (isActive === 1) {
+    db.prepare('UPDATE environments SET is_active = 0 WHERE project_id = ?').run(projectId);
+  }
+  db.prepare(
+    'INSERT INTO environments (id, project_id, name, variables, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(id, projectId, name, variables, isActive, now);
+
+  const created = db.prepare('SELECT * FROM environments WHERE id = ?').get(id) as Record<
+    string,
+    unknown
+  >;
+  return c.json(mapEnvironment(created), 201);
+});
+
+app.patch('/api/environments/:envId', async (c) => {
+  const userId = c.get('userId');
+  const envId = c.req.param('envId');
+  const existingRow = db
+    .prepare(
+      'SELECT e.* FROM environments e JOIN projects p ON p.id = e.project_id WHERE e.id = ? AND p.owner_id = ?'
+    )
+    .get(envId, userId) as Record<string, unknown> | undefined;
+  if (!existingRow) {
+    return c.json({ error: 'Environment not found' }, 404);
+  }
+  const existing = mapEnvironment(existingRow);
+  const body = await c.req.json().catch(() => ({}));
+  const name =
+    typeof body.name === 'string' && body.name.trim() ? body.name.trim() : existing.name;
+  const variables = Array.isArray(body.variables) ? body.variables : existing.variables;
+  const isActive =
+    typeof body.isActive === 'boolean' ? (body.isActive ? 1 : 0) : existing.isActive ? 1 : 0;
+
+  if (isActive === 1) {
+    db.prepare('UPDATE environments SET is_active = 0 WHERE project_id = ? AND id != ?').run(
+      existing.projectId,
+      envId
+    );
+  }
+  db.prepare('UPDATE environments SET name = ?, variables = ?, is_active = ? WHERE id = ?').run(
+    name,
+    JSON.stringify(variables),
+    isActive,
+    envId
+  );
+
+  const updated = db.prepare('SELECT * FROM environments WHERE id = ?').get(envId) as Record<
+    string,
+    unknown
+  >;
+  return c.json(mapEnvironment(updated));
+});
+
+app.delete('/api/environments/:envId', (c) => {
+  const userId = c.get('userId');
+  const envId = c.req.param('envId');
+  const info = db
+    .prepare(
+      'DELETE FROM environments WHERE id = ? AND project_id IN (SELECT id FROM projects WHERE owner_id = ?)'
+    )
+    .run(envId, userId);
+  if (info.changes === 0) {
+    return c.json({ error: 'Environment not found' }, 404);
+  }
+  return c.json({ deleted: true });
+});
+
+app.get('/api/projects/:projectId/http-requests', (c) => {
+  const userId = c.get('userId');
+  const projectId = c.req.param('projectId');
+  if (!getOwnedProject(projectId, userId)) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+  const rows = db
+    .prepare('SELECT * FROM http_requests WHERE project_id = ? ORDER BY position ASC, created_at ASC')
+    .all(projectId) as Record<string, unknown>[];
+  return c.json(rows.map(mapHttpRequest));
+});
+
+app.post('/api/projects/:projectId/http-requests', async (c) => {
+  const userId = c.get('userId');
+  const projectId = c.req.param('projectId');
+  if (!getOwnedProject(projectId, userId)) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+  const body = await c.req.json().catch(() => ({}));
+  const id = randomUUID();
+  const folder = typeof body.folder === 'string' ? body.folder.trim() : '';
+  const name =
+    typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'New Request';
+  const method = typeof body.method === 'string' ? body.method.toUpperCase() : 'GET';
+  const url = typeof body.url === 'string' ? body.url : '';
+  const paramsJson = JSON.stringify(Array.isArray(body.params) ? body.params : []);
+  const headersJson = JSON.stringify(Array.isArray(body.headers) ? body.headers : []);
+  const authJson = JSON.stringify(
+    body.auth && typeof body.auth === 'object' ? body.auth : { type: 'none' }
+  );
+  const bodyType = typeof body.bodyType === 'string' ? body.bodyType : 'none';
+  const reqBody = typeof body.body === 'string' ? body.body : '';
+  const preRequestScript =
+    typeof body.preRequestScript === 'string' ? body.preRequestScript : '';
+  const testScript = typeof body.testScript === 'string' ? body.testScript : '';
+  const now = new Date().toISOString();
+
+  const maxPosRow = db
+    .prepare('SELECT COALESCE(MAX(position), -1) as maxPos FROM http_requests WHERE project_id = ?')
+    .get(projectId) as { maxPos: number };
+  const position = maxPosRow.maxPos + 1;
+
+  db.prepare(
+    'INSERT INTO http_requests (id, project_id, folder, position, name, method, url, params, headers, auth, body_type, body, pre_request_script, test_script, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(
+    id,
+    projectId,
+    folder,
+    position,
+    name,
+    method,
+    url,
+    paramsJson,
+    headersJson,
+    authJson,
+    bodyType,
+    reqBody,
+    preRequestScript,
+    testScript,
+    now,
+    now
+  );
+  if (folder) {
+    db.prepare(
+      'INSERT OR IGNORE INTO http_folders (id, project_id, name, created_at) VALUES (?, ?, ?, ?)'
+    ).run(randomUUID(), projectId, folder, now);
+  }
+
+  const created = db.prepare('SELECT * FROM http_requests WHERE id = ?').get(id) as Record<
+    string,
+    unknown
+  >;
+  return c.json(mapHttpRequest(created), 201);
+});
+
+app.patch('/api/http-requests/:requestId', async (c) => {
+  const userId = c.get('userId');
+  const requestId = c.req.param('requestId');
+  const existingRow = db
+    .prepare(
+      'SELECT r.* FROM http_requests r JOIN projects p ON p.id = r.project_id WHERE r.id = ? AND p.owner_id = ?'
+    )
+    .get(requestId, userId) as Record<string, unknown> | undefined;
+  if (!existingRow) {
+    return c.json({ error: 'HTTP request not found' }, 404);
+  }
+  const existing = mapHttpRequest(existingRow);
+  const body = await c.req.json().catch(() => ({}));
+  const folder = typeof body.folder === 'string' ? body.folder.trim() : existing.folder;
+  const name =
+    typeof body.name === 'string' && body.name.trim() ? body.name.trim() : existing.name;
+  const method =
+    typeof body.method === 'string' ? body.method.toUpperCase() : existing.method;
+  const url = typeof body.url === 'string' ? body.url : existing.url;
+  const paramsVal = Array.isArray(body.params) ? body.params : existing.params;
+  const headersVal = Array.isArray(body.headers) ? body.headers : existing.headers;
+  const authVal = body.auth && typeof body.auth === 'object' ? body.auth : existing.auth;
+  const bodyType = typeof body.bodyType === 'string' ? body.bodyType : existing.bodyType;
+  const reqBody = typeof body.body === 'string' ? body.body : existing.body;
+  const preRequestScript =
+    typeof body.preRequestScript === 'string'
+      ? body.preRequestScript
+      : existing.preRequestScript;
+  const testScript =
+    typeof body.testScript === 'string' ? body.testScript : existing.testScript;
+  const now = new Date().toISOString();
+
+  db.prepare(
+    'UPDATE http_requests SET folder = ?, name = ?, method = ?, url = ?, params = ?, headers = ?, auth = ?, body_type = ?, body = ?, pre_request_script = ?, test_script = ?, updated_at = ? WHERE id = ?'
+  ).run(
+    folder,
+    name,
+    method,
+    url,
+    JSON.stringify(paramsVal),
+    JSON.stringify(headersVal),
+    JSON.stringify(authVal),
+    bodyType,
+    reqBody,
+    preRequestScript,
+    testScript,
+    now,
+    requestId
+  );
+
+  if (folder) {
+    db.prepare(
+      'INSERT OR IGNORE INTO http_folders (id, project_id, name, created_at) VALUES (?, ?, ?, ?)'
+    ).run(randomUUID(), existing.projectId, folder, now);
+  }
+
+  const updated = db.prepare('SELECT * FROM http_requests WHERE id = ?').get(requestId) as Record<
+    string,
+    unknown
+  >;
+  return c.json(mapHttpRequest(updated));
+});
+
+app.delete('/api/http-requests/:requestId', (c) => {
+  const userId = c.get('userId');
+  const requestId = c.req.param('requestId');
+  const info = db
+    .prepare(
+      'DELETE FROM http_requests WHERE id = ? AND project_id IN (SELECT id FROM projects WHERE owner_id = ?)'
+    )
+    .run(requestId, userId);
+  if (info.changes === 0) {
+    return c.json({ error: 'HTTP request not found' }, 404);
+  }
+  return c.json({ deleted: true });
+});
+
+app.put('/api/projects/:projectId/http-requests/reorder', async (c) => {
+  const userId = c.get('userId');
+  const projectId = c.req.param('projectId');
+  if (!getOwnedProject(projectId, userId)) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+  const body = await c.req.json().catch(() => null);
+  const items = Array.isArray(body?.items) ? body.items : null;
+  if (!items) {
+    return c.json({ error: 'items array is required' }, 400);
+  }
+  const stmt = db.prepare(
+    'UPDATE http_requests SET folder = ?, position = ? WHERE id = ? AND project_id = ?'
+  );
+  for (const item of items) {
+    if (item && typeof item.id === 'string' && typeof item.position === 'number') {
+      const folder = typeof item.folder === 'string' ? item.folder.trim() : '';
+      stmt.run(folder, Math.round(item.position), item.id, projectId);
+    }
+  }
+  return c.json({ reordered: true });
+});
+
+app.get('/api/projects/:projectId/http-folders', (c) => {
+  const userId = c.get('userId');
+  const projectId = c.req.param('projectId');
+  if (!getOwnedProject(projectId, userId)) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+  const rows = db
+    .prepare('SELECT name FROM http_folders WHERE project_id = ? ORDER BY name ASC')
+    .all(projectId) as { name: string }[];
+  return c.json(rows.map((r) => r.name));
+});
+
+app.post('/api/projects/:projectId/http-folders', async (c) => {
+  const userId = c.get('userId');
+  const projectId = c.req.param('projectId');
+  if (!getOwnedProject(projectId, userId)) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+  const body = await c.req.json().catch(() => null);
+  const name = typeof body?.name === 'string' ? body.name.trim() : '';
+  if (!name) {
+    return c.json({ error: 'Folder name is required' }, 400);
+  }
+  const existing = db
+    .prepare('SELECT id FROM http_folders WHERE project_id = ? AND name = ?')
+    .get(projectId, name);
+  if (existing) {
+    return c.json({ error: `Folder "${name}" already exists` }, 409);
+  }
+  db.prepare(
+    'INSERT INTO http_folders (id, project_id, name, created_at) VALUES (?, ?, ?, ?)'
+  ).run(randomUUID(), projectId, name, new Date().toISOString());
+  return c.json({ name }, 201);
+});
+
+app.patch('/api/projects/:projectId/http-folders/rename', async (c) => {
+  const userId = c.get('userId');
+  const projectId = c.req.param('projectId');
+  if (!getOwnedProject(projectId, userId)) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+  const body = await c.req.json().catch(() => null);
+  const oldName = typeof body?.oldName === 'string' ? body.oldName.trim() : '';
+  const newName = typeof body?.newName === 'string' ? body.newName.trim() : '';
+  if (!oldName || !newName) {
+    return c.json({ error: 'Both oldName and newName are required' }, 400);
+  }
+  db.prepare('UPDATE http_folders SET name = ? WHERE project_id = ? AND name = ?').run(
+    newName,
+    projectId,
+    oldName
+  );
+  db.prepare('UPDATE http_requests SET folder = ? WHERE project_id = ? AND folder = ?').run(
+    newName,
+    projectId,
+    oldName
+  );
+  return c.json({ renamed: true, oldName, newName });
+});
+
+app.delete('/api/projects/:projectId/http-folders', async (c) => {
+  const userId = c.get('userId');
+  const projectId = c.req.param('projectId');
+  if (!getOwnedProject(projectId, userId)) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+  const body = await c.req.json().catch(() => null);
+  const folderName = typeof body?.folderName === 'string' ? body.folderName.trim() : '';
+  if (!folderName) {
+    return c.json({ error: 'folderName is required' }, 400);
+  }
+  db.prepare('DELETE FROM http_folders WHERE project_id = ? AND name = ?').run(
+    projectId,
+    folderName
+  );
+  const info = db
+    .prepare('DELETE FROM http_requests WHERE project_id = ? AND folder = ?')
+    .run(projectId, folderName);
+  return c.json({ deleted: true, deletedRequests: info.changes });
 });
 
 function decompressBodyIfNeeded(
@@ -1205,8 +1764,8 @@ async function handleMockRequest(c: import('hono').Context) {
 
   db.prepare(
     `INSERT INTO request_logs
-      (id, project_id, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (id, project_id, source, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at)
+     VALUES (?, ?, 'mock', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     logId,
     project.id,
@@ -1230,8 +1789,8 @@ async function handleMockRequest(c: import('hono').Context) {
 
   // Keep latest 500 logs per project
   db.prepare(
-    `DELETE FROM request_logs WHERE project_id = ? AND id NOT IN (
-      SELECT id FROM request_logs WHERE project_id = ? ORDER BY created_at DESC LIMIT 500
+    `DELETE FROM request_logs WHERE project_id = ? AND source = 'mock' AND id NOT IN (
+      SELECT id FROM request_logs WHERE project_id = ? AND source = 'mock' ORDER BY created_at DESC LIMIT 500
     )`
   ).run(project.id, project.id);
 

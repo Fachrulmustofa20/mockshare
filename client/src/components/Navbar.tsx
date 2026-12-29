@@ -2,15 +2,19 @@ import {
   Activity,
   Check,
   Copy,
+  Download,
   Edit3,
   FolderPlus,
   HelpCircle,
   Layers,
   Menu,
+  Send,
   Settings,
+  Share2,
   Trash2,
+  Upload,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Project } from '../types';
 import { Button } from './ui/Button';
 import { Dropdown } from './ui/Dropdown';
@@ -21,6 +25,7 @@ interface NavbarProps {
   activeProject: Project | null;
   activeProjectId: string;
   mainTab: 'endpoints' | 'logs';
+  workspaceMode: 'mock' | 'http';
   sidebarOpen: boolean;
   logsCount: number;
   copiedUrl: boolean;
@@ -31,6 +36,10 @@ interface NavbarProps {
   onDeleteProject: () => void;
   onCopyUrl: () => void;
   onTabChange: (tab: 'endpoints' | 'logs') => void;
+  onWorkspaceModeChange: (mode: 'mock' | 'http') => void;
+  onImportHttpPostman?: () => void;
+  onExportHttpPostman?: () => void;
+  onOpenShareLan?: () => void;
   onToggleSidebar: () => void;
   onOpenGuide: () => void;
   onOpenSettings: () => void;
@@ -42,6 +51,7 @@ export function Navbar({
   activeProject,
   activeProjectId,
   mainTab,
+  workspaceMode,
   sidebarOpen,
   logsCount,
   copiedUrl,
@@ -52,26 +62,114 @@ export function Navbar({
   onDeleteProject,
   onCopyUrl,
   onTabChange,
+  onWorkspaceModeChange,
+  onImportHttpPostman,
+  onExportHttpPostman,
+  onOpenShareLan,
   onToggleSidebar,
   onOpenGuide,
   onOpenSettings,
   userSlot,
 }: NavbarProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [menuOpen]);
+
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E0E1DF] bg-white px-4 py-2.5 lg:flex-nowrap lg:px-5">
+    <header className="flex min-h-[56px] flex-wrap items-center justify-between gap-3 border-b border-[#E0E1DF] bg-white px-4 py-2 lg:h-14 lg:flex-nowrap lg:px-5 lg:py-0">
       <div className="flex min-w-0 items-center gap-2.5 lg:gap-3.5">
-        {mainTab === 'endpoints' && activeProject && (
+        <div ref={menuRef} className="relative">
           <Button
             variant="ghost"
             size="icon"
-            onClick={onToggleSidebar}
-            aria-label={sidebarOpen ? 'Hide endpoints list' : 'Show endpoints list'}
-            aria-expanded={sidebarOpen}
-            title={sidebarOpen ? 'Hide endpoints list' : 'Show endpoints list'}
+            onClick={() => setMenuOpen((o) => !o)}
+            aria-label="Switch application mode"
+            aria-expanded={menuOpen}
+            title="Switch between MockShare and HTTP Client"
           >
             <Menu className="h-4 w-4 text-[#50514F]" />
           </Button>
-        )}
+
+          {menuOpen && (
+            <div className="absolute left-0 top-full z-50 mt-1.5 w-56 rounded-xl border border-[#E7E5E0] bg-white p-1.5 shadow-[0_12px_32px_rgba(80,81,79,0.14)]">
+              <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#50514F]/55">
+                Workspace Mode
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onWorkspaceModeChange('mock');
+                  onTabChange('endpoints');
+                  setMenuOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium transition ${
+                  workspaceMode === 'mock'
+                    ? 'bg-[#247BA0]/10 text-[#247BA0]'
+                    : 'text-[#50514F] hover:bg-[#F5F5F4]'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Layers className="h-3.5 w-3.5" />
+                  MockShare
+                </span>
+                {workspaceMode === 'mock' && <Check className="h-3.5 w-3.5 text-[#247BA0]" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onWorkspaceModeChange('http');
+                  onTabChange('endpoints');
+                  setMenuOpen(false);
+                }}
+                className={`mt-0.5 flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium transition ${
+                  workspaceMode === 'http'
+                    ? 'bg-[#247BA0]/10 text-[#247BA0]'
+                    : 'text-[#50514F] hover:bg-[#F5F5F4]'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Send className="h-3.5 w-3.5" />
+                  HTTP Client
+                </span>
+                {workspaceMode === 'http' && <Check className="h-3.5 w-3.5 text-[#247BA0]" />}
+              </button>
+
+              {workspaceMode === 'mock' && mainTab === 'endpoints' && activeProject && (
+                <>
+                  <div className="my-1.5 border-t border-[#EFECE6]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleSidebar();
+                      setMenuOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium text-[#50514F]/80 transition hover:bg-[#F5F5F4]"
+                  >
+                    <span>{sidebarOpen ? 'Hide Endpoints List' : 'Show Endpoints List'}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
 
         <div className="flex items-center gap-2.5">
           <img
@@ -129,27 +227,66 @@ export function Navbar({
       </div>
 
       <div className="flex min-w-0 shrink-0 items-center gap-2.5">
-        {activeProject && (
-          <div className="flex min-w-0 items-center gap-1.5 rounded-lg border border-[#E0E1DF] bg-[#F5F5F4] px-2.5 py-1">
-            <span className="hidden text-[11px] font-medium text-[#50514F]/65 xl:inline">
-              Base URL
-            </span>
-            <code className="max-w-[180px] truncate font-mono text-xs text-[#247BA0] xl:max-w-[260px]">
-              {shareableBaseUrl}
-            </code>
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={onCopyUrl}
-              title="Copy shareable base URL"
-              className="shrink-0 p-1"
-            >
-              {copiedUrl ? (
-                <Check className="h-3.5 w-3.5 text-[#70C1B3]" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-            </Button>
+        {activeProject && workspaceMode === 'http' && (
+          <div className="flex items-center gap-1.5">
+            {onImportHttpPostman && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={onImportHttpPostman}
+                title="Import Postman Collection or cURL into HTTP Client"
+              >
+                <Upload className="h-3.5 w-3.5 text-[#247BA0]" />
+                Import
+              </Button>
+            )}
+            {onExportHttpPostman && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={onExportHttpPostman}
+                title="Export HTTP Client Requests as Postman Collection (.json)"
+              >
+                <Download className="h-3.5 w-3.5 text-[#247BA0]" />
+                Export
+              </Button>
+            )}
+          </div>
+        )}
+        {activeProject && workspaceMode === 'mock' && (
+          <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 items-center gap-1.5 rounded-lg border border-[#E0E1DF] bg-[#F5F5F4] px-2.5 py-1">
+              <span className="hidden text-[11px] font-medium text-[#50514F]/65 xl:inline">
+                Base URL
+              </span>
+              <code className="max-w-[180px] truncate font-mono text-xs text-[#247BA0] xl:max-w-[260px]">
+                {shareableBaseUrl}
+              </code>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={onCopyUrl}
+                title="Copy shareable base URL"
+                className="shrink-0 p-1"
+              >
+                {copiedUrl ? (
+                  <Check className="h-3.5 w-3.5 text-[#70C1B3]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            </div>
+            {onOpenShareLan && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={onOpenShareLan}
+                title="Share Mock API on same Wi-Fi / LAN"
+              >
+                <Share2 className="h-3.5 w-3.5 text-[#247BA0]" />
+                Share
+              </Button>
+            )}
           </div>
         )}
 
@@ -160,12 +297,18 @@ export function Navbar({
             options={[
               {
                 value: 'endpoints',
-                label: (
-                  <>
-                    <Layers className="h-3.5 w-3.5" />
-                    Endpoints
-                  </>
-                ),
+                label:
+                  workspaceMode === 'http' ? (
+                    <>
+                      <Send className="h-3.5 w-3.5 text-[#247BA0]" />
+                      HTTP Client
+                    </>
+                  ) : (
+                    <>
+                      <Layers className="h-3.5 w-3.5" />
+                      Endpoints
+                    </>
+                  ),
               },
               {
                 value: 'logs',

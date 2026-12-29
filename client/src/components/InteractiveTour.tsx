@@ -8,7 +8,7 @@ interface TourStep {
   description: string;
 }
 
-const TOUR_STEPS: TourStep[] = [
+const MOCK_TOUR_STEPS: TourStep[] = [
   {
     target: '[data-tour="project-bar"]',
     title: 'Project & Shareable URL',
@@ -47,17 +47,58 @@ const TOUR_STEPS: TourStep[] = [
   },
 ];
 
+const HTTP_TOUR_STEPS: TourStep[] = [
+  {
+    target: '[data-tour="http-sidebar"]',
+    title: 'Folders, Requests & Environments',
+    description:
+      'Organize saved HTTP requests into folders (drag & drop), manage Environment variables ({{key}}), and create new requests.',
+  },
+  {
+    target: '[data-tour="http-url-bar"]',
+    title: 'URL, Auto cURL & Env Highlighting',
+    description:
+      'Enter a URL or paste any cURL command to auto-fill method, params, headers, auth, and body. {{env}} variables appear blue when defined and red when missing.',
+  },
+  {
+    target: '[data-tour="http-request-tabs"]',
+    title: 'Params, Auth, Headers, Body & Script',
+    description:
+      'Configure query params, Bearer/Basic auth, headers, JSON/raw body, and run Before Request & After Response pm.* scripts.',
+  },
+  {
+    target: '[data-tour="http-response-pane"]',
+    title: 'Response & Save as Mock Example',
+    description:
+      'Inspect response body, headers, test assertions, and console logs. Click Save as Mock Example to save any live response as a local mock rule.',
+  },
+  {
+    target: '[data-tour="logs-tab"]',
+    title: 'HTTP Client Live Logs',
+    description:
+      'Open Live Logs to inspect every HTTP Client request and response separately from MockShare mock logs.',
+  },
+];
+
 interface InteractiveTourProps {
   open: boolean;
+  mode?: 'mock' | 'http';
   onClose: () => void;
 }
 
-export function InteractiveTour({ open, onClose }: InteractiveTourProps) {
+export function InteractiveTour({ open, mode = 'mock', onClose }: InteractiveTourProps) {
   const [stepIndex, setStepIndex] = useState(0);
   const [rect, setRect] = useState<DOMRect | null>(null);
 
-  const currentStep = TOUR_STEPS[stepIndex];
-  const isLast = stepIndex === TOUR_STEPS.length - 1;
+  const steps = mode === 'http' ? HTTP_TOUR_STEPS : MOCK_TOUR_STEPS;
+  const currentStep = steps[stepIndex] ?? steps[0];
+  const isLast = stepIndex === steps.length - 1;
+
+  useEffect(() => {
+    if (open) {
+      setStepIndex(0);
+    }
+  }, [open, mode]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -192,7 +233,7 @@ export function InteractiveTour({ open, onClose }: InteractiveTourProps) {
       >
         <div className="flex items-start justify-between gap-2">
           <span className="rounded-md bg-[#247BA0]/12 px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[#247BA0]">
-            Step {stepIndex + 1} / {TOUR_STEPS.length}
+            Step {stepIndex + 1} / {steps.length}
           </span>
           <Button
             variant="ghost"

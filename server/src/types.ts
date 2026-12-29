@@ -63,6 +63,7 @@ export interface ResponseRule {
 export interface RequestLog {
   id: string;
   projectId: string;
+  source?: 'mock' | 'http_client';
   endpointId: string | null;
   ruleId: string | null;
   ruleName: string | null;

@@ -1,4 +1,13 @@
-import type { Endpoint, HttpMethod, Project, RequestLog, ResponseRule } from './types';
+import type {
+  Endpoint,
+  Environment,
+  HttpExecuteResponse,
+  HttpMethod,
+  Project,
+  RequestLog,
+  ResponseRule,
+  SavedHttpRequest,
+} from './types';
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -130,10 +139,12 @@ export const api = {
     request<{ deleted: boolean }>(`/api/rules/${ruleId}`, { method: 'DELETE' }),
 
   // Logs
-  listLogs: (projectId: string, limit = 100) =>
-    request<RequestLog[]>(`/api/projects/${projectId}/logs?limit=${limit}`),
-  clearLogs: (projectId: string) =>
-    request<{ cleared: boolean }>(`/api/projects/${projectId}/logs`, { method: 'DELETE' }),
+  listLogs: (projectId: string, limit = 100, source: 'mock' | 'http_client' = 'mock') =>
+    request<RequestLog[]>(`/api/projects/${projectId}/logs?limit=${limit}&source=${source}`),
+  clearLogs: (projectId: string, source: 'mock' | 'http_client' = 'mock') =>
+    request<{ cleared: boolean }>(`/api/projects/${projectId}/logs?source=${source}`, {
+      method: 'DELETE',
+    }),
 
   // Settings
   getSettings: () =>
@@ -142,6 +153,7 @@ export const api = {
       isDesktop: boolean;
       guideSeen: boolean;
       defaultPassthroughUrl: string;
+      localIp?: string;
     }>('/api/settings'),
   updateSettings: (data: {
     port?: number;
@@ -158,4 +170,77 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
+
+  // HTTP Client
+  executeHttpRequest: (data: {
+    projectId?: string;
+    method: string;
+    url: string;
+    headers: Record<string, string>;
+    body?: string;
+  }) =>
+    request<HttpExecuteResponse>('/api/http-client/execute', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // Environments
+  listEnvironments: (projectId: string) =>
+    request<Environment[]>(`/api/projects/${projectId}/environments`),
+  createEnvironment: (projectId: string, data: Partial<Environment>) =>
+    request<Environment>(`/api/projects/${projectId}/environments`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  updateEnvironment: (envId: string, data: Partial<Environment>) =>
+    request<Environment>(`/api/environments/${envId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+  deleteEnvironment: (envId: string) =>
+    request<{ deleted: boolean }>(`/api/environments/${envId}`, { method: 'DELETE' }),
+
+  // Saved HTTP Requests
+  listHttpRequests: (projectId: string) =>
+    request<SavedHttpRequest[]>(`/api/projects/${projectId}/http-requests`),
+  createHttpRequest: (projectId: string, data: Partial<SavedHttpRequest>) =>
+    request<SavedHttpRequest>(`/api/projects/${projectId}/http-requests`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  updateHttpRequest: (requestId: string, data: Partial<SavedHttpRequest>) =>
+    request<SavedHttpRequest>(`/api/http-requests/${requestId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+  deleteHttpRequest: (requestId: string) =>
+    request<{ deleted: boolean }>(`/api/http-requests/${requestId}`, { method: 'DELETE' }),
+  reorderHttpRequests: (
+    projectId: string,
+    items: { id: string; folder: string; position: number }[]
+  ) =>
+    request<{ reordered: boolean }>(`/api/projects/${projectId}/http-requests/reorder`, {
+      method: 'PUT',
+      body: JSON.stringify({ items }),
+    }),
+  listHttpFolders: (projectId: string) =>
+    request<string[]>(`/api/projects/${projectId}/http-folders`),
+  createHttpFolder: (projectId: string, name: string) =>
+    request<{ name: string }>(`/api/projects/${projectId}/http-folders`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  renameHttpFolder: (projectId: string, oldName: string, newName: string) =>
+    request<{ renamed: boolean }>(`/api/projects/${projectId}/http-folders/rename`, {
+      method: 'PATCH',
+      body: JSON.stringify({ oldName, newName }),
+    }),
+  deleteHttpFolder: (projectId: string, folderName: string) =>
+    request<{ deleted: boolean; deletedRequests: number }>(
+      `/api/projects/${projectId}/http-folders`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ folderName }),
+      }
+    ),
 };

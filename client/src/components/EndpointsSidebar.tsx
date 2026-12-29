@@ -1,6 +1,7 @@
 import {
   ChevronDown,
   ChevronRight,
+  Download,
   Edit3,
   Folder,
   FolderOpen,
@@ -26,6 +27,7 @@ interface EndpointsSidebarProps {
   onSelect: (id: string) => void;
   onAdd: (folder?: string) => void;
   onImportPostman: () => void;
+  onExportPostman: () => void;
   onEdit: (ep: Endpoint) => void;
   onDelete: (ep: Endpoint) => void;
   onMoveToFolder: (endpointId: string, folder: string) => void;
@@ -42,6 +44,7 @@ export function EndpointsSidebar({
   onSelect,
   onAdd,
   onImportPostman,
+  onExportPostman,
   onEdit,
   onDelete,
   onMoveToFolder,
@@ -144,12 +147,23 @@ export function EndpointsSidebar({
         <h2 className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wider text-[#50514F]/70">
           Endpoints ({endpoints.length})
         </h2>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
+          {endpoints.length > 0 && (
+            <Button
+              variant="secondary"
+              size="icon"
+              onClick={onExportPostman}
+              title="Export Postman Collection (.json)"
+              aria-label="Export Postman Collection"
+            >
+              <Download className="h-3.5 w-3.5 text-[#247BA0]" />
+            </Button>
+          )}
           <Button
             variant="secondary"
             size="xs"
             onClick={onImportPostman}
-            title="Import Postman Collection (.json)"
+            title="Import Postman Collection or cURL"
           >
             <Upload className="h-3 w-3 text-[#247BA0]" /> Import
           </Button>

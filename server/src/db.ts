@@ -82,6 +82,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS request_logs (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'mock',
     endpoint_id TEXT,
     rule_id TEXT,
     rule_name TEXT,
@@ -104,6 +105,48 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_endpoints_project ON endpoints(project_id);
   CREATE INDEX IF NOT EXISTS idx_rules_endpoint ON response_rules(endpoint_id, priority);
   CREATE INDEX IF NOT EXISTS idx_logs_project_created ON request_logs(project_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS environments (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    variables TEXT NOT NULL DEFAULT '[]',
+    is_active INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS http_folders (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(project_id, name),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS http_requests (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    folder TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL,
+    method TEXT NOT NULL DEFAULT 'GET',
+    url TEXT NOT NULL DEFAULT '',
+    params TEXT NOT NULL DEFAULT '[]',
+    headers TEXT NOT NULL DEFAULT '[]',
+    auth TEXT NOT NULL DEFAULT '{}',
+    body_type TEXT NOT NULL DEFAULT 'none',
+    body TEXT NOT NULL DEFAULT '',
+    pre_request_script TEXT NOT NULL DEFAULT '',
+    test_script TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_envs_project ON environments(project_id);
+  CREATE INDEX IF NOT EXISTS idx_http_reqs_project ON http_requests(project_id, created_at ASC);
 `);
 
 // Safe migration for existing SQLite databases created before Clerk auth / folders
@@ -125,6 +168,16 @@ if (!endpointCols.some((col) => col.name === 'position')) {
 }
 if (!endpointCols.some((col) => col.name === 'passthrough')) {
   db.exec('ALTER TABLE endpoints ADD COLUMN passthrough INTEGER NOT NULL DEFAULT 0;');
+}
+
+const httpReqCols = db.prepare('PRAGMA table_info(http_requests)').all() as { name: string }[];
+if (!httpReqCols.some((col) => col.name === 'position')) {
+  db.exec('ALTER TABLE http_requests ADD COLUMN position INTEGER NOT NULL DEFAULT 0;');
+}
+
+const logCols = db.prepare('PRAGMA table_info(request_logs)').all() as { name: string }[];
+if (!logCols.some((col) => col.name === 'source')) {
+  db.exec("ALTER TABLE request_logs ADD COLUMN source TEXT NOT NULL DEFAULT 'mock';");
 }
 
 function safeJsonParse<T>(raw: string, fallback: T): T {
@@ -185,6 +238,7 @@ export function mapLog(row: Record<string, unknown>): RequestLog {
   return {
     id: String(row.id),
     projectId: String(row.project_id),
+    source: String(row.source ?? 'mock') as 'mock' | 'http_client',
     endpointId: row.endpoint_id ? String(row.endpoint_id) : null,
     ruleId: row.rule_id ? String(row.rule_id) : null,
     ruleName: row.rule_name ? String(row.rule_name) : null,
@@ -201,6 +255,50 @@ export function mapLog(row: Record<string, unknown>): RequestLog {
     durationMs: Number(row.duration_ms ?? 0),
     matched: Boolean(row.matched),
     createdAt: String(row.created_at),
+  };
+}
+
+export function mapEnvironment(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    projectId: String(row.project_id),
+    name: String(row.name),
+    variables: safeJsonParse<{ key: string; value: string; enabled: boolean }[]>(
+      String(row.variables ?? '[]'),
+      []
+    ),
+    isActive: Boolean(row.is_active),
+    createdAt: String(row.created_at),
+  };
+}
+
+export function mapHttpRequest(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    projectId: String(row.project_id),
+    folder: String(row.folder ?? ''),
+    position: Number(row.position ?? 0),
+    name: String(row.name),
+    method: String(row.method ?? 'GET'),
+    url: String(row.url ?? ''),
+    params: safeJsonParse<{ key: string; value: string; enabled: boolean }[]>(
+      String(row.params ?? '[]'),
+      []
+    ),
+    headers: safeJsonParse<{ key: string; value: string; enabled: boolean }[]>(
+      String(row.headers ?? '[]'),
+      []
+    ),
+    auth: safeJsonParse<{ type: string; token?: string; username?: string; password?: string }>(
+      String(row.auth ?? '{}'),
+      { type: 'none' }
+    ),
+    bodyType: String(row.body_type ?? 'none'),
+    body: String(row.body ?? ''),
+    preRequestScript: String(row.pre_request_script ?? ''),
+    testScript: String(row.test_script ?? ''),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 

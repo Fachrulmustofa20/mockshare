@@ -1,10 +1,13 @@
-use crate::db::{map_endpoint, map_log, map_project, map_rule, seed_demo_project_for_user};
+use crate::db::{
+    map_endpoint, map_environment, map_http_request, map_log, map_project, map_rule,
+    seed_demo_project_for_user,
+};
 use crate::matcher::{
     find_best_matching_endpoint, normalize_path, select_matching_rule, IncomingRequestContext,
 };
 use crate::models::{
-    BodyCondition, Endpoint, EndpointWithCount, HeaderCondition, Project, QueryCondition,
-    RequestLog, ResponseRule,
+    BodyCondition, Endpoint, EndpointWithCount, Environment, HeaderCondition, HttpAuthConfig,
+    KeyValueItem, Project, QueryCondition, RequestLog, ResponseRule, SavedHttpRequest,
 };
 use crate::settings::{read_settings, write_settings};
 use axum::body::Bytes;
@@ -136,6 +139,37 @@ pub fn build_router(state: AppState) -> Router {
             get(list_logs).delete(clear_logs),
         )
         .route("/api/projects/{project_id}/logs/stream", get(stream_logs))
+        .route("/api/http-client/execute", post(execute_http_client))
+        .route(
+            "/api/projects/{project_id}/environments",
+            get(list_environments).post(create_environment),
+        )
+        .route(
+            "/api/environments/{env_id}",
+            patch(update_environment).delete(delete_environment),
+        )
+        .route(
+            "/api/projects/{project_id}/http-requests",
+            get(list_http_requests).post(create_http_request),
+        )
+        .route(
+            "/api/projects/{project_id}/http-requests/reorder",
+            put(reorder_http_requests),
+        )
+        .route(
+            "/api/projects/{project_id}/http-folders",
+            get(list_http_folders)
+                .post(create_http_folder)
+                .delete(delete_http_folder),
+        )
+        .route(
+            "/api/projects/{project_id}/http-folders/rename",
+            patch(rename_http_folder),
+        )
+        .route(
+            "/api/http-requests/{request_id}",
+            patch(update_http_request).delete(delete_http_request),
+        )
         .route("/m/{slug}", any(handle_mock_root))
         .route("/m/{slug}/{*rest}", any(handle_mock_wildcard))
         .fallback(serve_static)
@@ -205,6 +239,38 @@ fn require_owned_rule(conn: &Connection, rule_id: &str) -> ApiResult<ResponseRul
     .ok_or_else(|| AppError::not_found("Rule not found"))
 }
 
+fn detect_local_ip() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        for iface in ["en0", "en1"] {
+            if let Ok(output) = std::process::Command::new("ipconfig")
+                .args(["getifaddr", iface])
+                .output()
+            {
+                if output.status.success() {
+                    let ip = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    if !ip.is_empty() && ip != "127.0.0.1" {
+                        return ip;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if socket.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = socket.local_addr() {
+                if let std::net::IpAddr::V4(ip) = addr.ip() {
+                    if !ip.is_loopback() {
+                        return ip.to_string();
+                    }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
@@ -216,6 +282,7 @@ async fn get_settings(State(state): State<AppState>) -> impl IntoResponse {
         "isDesktop": true,
         "guideSeen": settings.guide_seen,
         "defaultPassthroughUrl": settings.default_passthrough_url,
+        "localIp": detect_local_ip(),
     }))
 }
 
@@ -1138,6 +1205,15 @@ async fn delete_rule(
 #[derive(Deserialize)]
 struct LogsQuery {
     limit: Option<i64>,
+    source: Option<String>,
+}
+
+fn normalize_log_source(source: Option<&str>) -> &'static str {
+    if source == Some("http_client") {
+        "http_client"
+    } else {
+        "mock"
+    }
 }
 
 async fn list_logs(
@@ -1148,11 +1224,12 @@ async fn list_logs(
     let conn = lock_db(&state.db)?;
     require_owned_project(&conn, &project_id)?;
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let source = normalize_log_source(q.source.as_deref());
     let mut stmt = conn.prepare(
-        "SELECT * FROM request_logs WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+        "SELECT * FROM request_logs WHERE project_id = ? AND source = ? ORDER BY created_at DESC LIMIT ?",
     )?;
     let logs = stmt
-        .query_map(params![project_id, limit], map_log)?
+        .query_map(params![project_id, source, limit], map_log)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(logs))
 }
@@ -1160,12 +1237,14 @@ async fn list_logs(
 async fn clear_logs(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
+    Query(q): Query<LogsQuery>,
 ) -> ApiResult<Json<Value>> {
     let conn = lock_db(&state.db)?;
     require_owned_project(&conn, &project_id)?;
+    let source = normalize_log_source(q.source.as_deref());
     conn.execute(
-        "DELETE FROM request_logs WHERE project_id = ?",
-        params![project_id],
+        "DELETE FROM request_logs WHERE project_id = ? AND source = ?",
+        params![project_id, source],
     )?;
     Ok(Json(json!({ "cleared": true })))
 }
@@ -1173,17 +1252,20 @@ async fn clear_logs(
 async fn stream_logs(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
+    Query(q): Query<LogsQuery>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     {
         let conn = lock_db(&state.db)?;
         require_owned_project(&conn, &project_id)?;
     }
 
+    let source = normalize_log_source(q.source.as_deref()).to_string();
     let rx = state.log_tx.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(move |msg| {
         let pid = project_id.clone();
+        let src = source.clone();
         match msg {
-            Ok(log) if log.project_id == pid => {
+            Ok(log) if log.project_id == pid && log.source == src => {
                 let data = serde_json::to_string(&log).unwrap_or_default();
                 Some(Ok(Event::default().event("log").data(data)))
             }
@@ -1192,6 +1274,599 @@ async fn stream_logs(
     });
 
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)).text("ok")))
+}
+
+// ---------------------------------------------------------------------------
+// HTTP Client: Execute Proxy, Environments & Saved Requests
+// ---------------------------------------------------------------------------
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExecuteHttpReq {
+    project_id: Option<String>,
+    method: Option<String>,
+    url: Option<String>,
+    headers: Option<HashMap<String, String>>,
+    body: Option<String>,
+}
+
+async fn execute_http_client(
+    State(state): State<AppState>,
+    Json(body): Json<ExecuteHttpReq>,
+) -> ApiResult<Json<Value>> {
+    let url = body.url.unwrap_or_default().trim().to_string();
+    if url.is_empty() || !is_http_url(&url) {
+        return Err(AppError::bad_request(
+            "Valid http:// or https:// URL is required",
+        ));
+    }
+
+    let method_str = body
+        .method
+        .unwrap_or_else(|| "GET".to_string())
+        .to_uppercase();
+    let req_method = reqwest::Method::from_bytes(method_str.as_bytes())
+        .map_err(|_| AppError::bad_request("Invalid HTTP method"))?;
+
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| AppError::internal(e.to_string()))?;
+
+    let req_headers_map = body.headers.unwrap_or_default();
+    let req_body_str = body.body.unwrap_or_default();
+    let mut builder = client.request(req_method.clone(), &url);
+    for (k, v) in &req_headers_map {
+        let lower = k.to_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host" | "connection" | "content-length" | "transfer-encoding" | "accept-encoding"
+        ) {
+            continue;
+        }
+        builder = builder.header(k.as_str(), v.as_str());
+    }
+
+    if req_method != reqwest::Method::GET && req_method != reqwest::Method::HEAD && !req_body_str.is_empty() {
+        builder = builder.body(req_body_str.clone());
+    }
+
+    let start = Instant::now();
+    let (ok, status, status_text, resp_headers, resp_body, duration_ms, size_bytes, error_msg) =
+        match builder.send().await {
+            Ok(res) => {
+                let status = res.status().as_u16() as i64;
+                let status_text = res.status().canonical_reason().unwrap_or("").to_string();
+                let mut resp_headers = HashMap::new();
+                for (k, v) in res.headers().iter() {
+                    if let Ok(val) = v.to_str() {
+                        resp_headers.insert(k.as_str().to_string(), val.to_string());
+                    }
+                }
+                let bytes = res.bytes().await.unwrap_or_default();
+                let duration_ms = start.elapsed().as_millis() as i64;
+                let size_bytes = bytes.len();
+                let resp_body = String::from_utf8_lossy(&bytes).to_string();
+                (true, status, status_text, resp_headers, resp_body, duration_ms, size_bytes, None)
+            }
+            Err(err) => {
+                let duration_ms = start.elapsed().as_millis() as i64;
+                (
+                    false,
+                    0,
+                    "Network Error".to_string(),
+                    HashMap::new(),
+                    String::new(),
+                    duration_ms,
+                    0,
+                    Some(err.to_string()),
+                )
+            }
+        };
+
+    if let Some(pid) = body.project_id.filter(|s| !s.trim().is_empty()) {
+        if let Ok(conn) = lock_db(&state.db) {
+            if require_owned_project(&conn, &pid).is_ok() {
+                let log_id = Uuid::new_v4().to_string();
+                let created_at = Utc::now().to_rfc3339();
+                let parsed_path = reqwest::Url::parse(&url)
+                    .map(|u| u.path().to_string())
+                    .unwrap_or_else(|_| "/".to_string());
+                let rule_name = if ok {
+                    format!("HTTP Client -> {}", url)
+                } else {
+                    format!("HTTP Client Failed -> {}", url)
+                };
+                let logged_body = if ok {
+                    resp_body.clone()
+                } else {
+                    error_msg.clone().unwrap_or_else(|| "Network Error".to_string())
+                };
+                let _ = conn.execute(
+                    "INSERT INTO request_logs (id, project_id, source, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at) VALUES (?, ?, 'http_client', NULL, NULL, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, 0, ?, ?, ?)",
+                    params![
+                        log_id,
+                        pid,
+                        rule_name,
+                        method_str,
+                        parsed_path,
+                        url,
+                        serde_json::to_string(&req_headers_map).unwrap_or_else(|_| "{}".to_string()),
+                        req_body_str,
+                        status,
+                        serde_json::to_string(&resp_headers).unwrap_or_else(|_| "{}".to_string()),
+                        logged_body,
+                        duration_ms,
+                        if ok { 1 } else { 0 },
+                        created_at
+                    ],
+                );
+                let _ = conn.execute(
+                    "DELETE FROM request_logs WHERE project_id = ? AND source = 'http_client' AND id NOT IN (SELECT id FROM request_logs WHERE project_id = ? AND source = 'http_client' ORDER BY created_at DESC LIMIT 500)",
+                    params![pid, pid],
+                );
+                if let Ok(entry) =
+                    conn.query_row("SELECT * FROM request_logs WHERE id = ?", params![log_id], map_log)
+                {
+                    let _ = state.log_tx.send(entry);
+                }
+            }
+        }
+    }
+
+    Ok(Json(json!({
+        "ok": ok,
+        "status": status,
+        "statusText": status_text,
+        "headers": resp_headers,
+        "body": resp_body,
+        "durationMs": duration_ms,
+        "sizeBytes": size_bytes,
+        "error": error_msg,
+    })))
+}
+
+async fn list_environments(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> ApiResult<Json<Vec<Environment>>> {
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+    let mut stmt = conn
+        .prepare("SELECT * FROM environments WHERE project_id = ? ORDER BY created_at ASC")?;
+    let rows = stmt
+        .query_map(params![project_id], map_environment)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EnvReq {
+    name: Option<String>,
+    variables: Option<Vec<KeyValueItem>>,
+    is_active: Option<bool>,
+}
+
+async fn create_environment(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<EnvReq>,
+) -> ApiResult<(StatusCode, Json<Environment>)> {
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+    let id = Uuid::new_v4().to_string();
+    let name = body
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Default Environment".to_string());
+    let vars_json = serde_json::to_string(&body.variables.unwrap_or_default())
+        .unwrap_or_else(|_| "[]".to_string());
+    let is_active: i64 = if body.is_active == Some(true) { 1 } else { 0 };
+    let now = Utc::now().to_rfc3339();
+
+    let tx = conn.unchecked_transaction()?;
+    if is_active == 1 {
+        tx.execute(
+            "UPDATE environments SET is_active = 0 WHERE project_id = ?",
+            params![project_id],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO environments (id, project_id, name, variables, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        params![id, project_id, name, vars_json, is_active, now],
+    )?;
+    tx.commit()?;
+
+    let created = conn.query_row(
+        "SELECT * FROM environments WHERE id = ?",
+        params![id],
+        map_environment,
+    )?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn update_environment(
+    State(state): State<AppState>,
+    Path(env_id): Path<String>,
+    Json(body): Json<EnvReq>,
+) -> ApiResult<Json<Environment>> {
+    let conn = lock_db(&state.db)?;
+    let existing = conn
+        .query_row(
+            "SELECT e.* FROM environments e JOIN projects p ON p.id = e.project_id WHERE e.id = ? AND p.owner_id = ?",
+            params![env_id, LOCAL_USER_ID],
+            map_environment,
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("Environment not found"))?;
+
+    let name = body
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(existing.name);
+    let variables = body.variables.unwrap_or(existing.variables);
+    let is_active: i64 = if body.is_active.unwrap_or(existing.is_active) {
+        1
+    } else {
+        0
+    };
+
+    let tx = conn.unchecked_transaction()?;
+    if is_active == 1 {
+        tx.execute(
+            "UPDATE environments SET is_active = 0 WHERE project_id = ? AND id != ?",
+            params![existing.project_id, env_id],
+        )?;
+    }
+    tx.execute(
+        "UPDATE environments SET name = ?, variables = ?, is_active = ? WHERE id = ?",
+        params![
+            name,
+            serde_json::to_string(&variables).unwrap_or_else(|_| "[]".to_string()),
+            is_active,
+            env_id
+        ],
+    )?;
+    tx.commit()?;
+
+    let updated = conn.query_row(
+        "SELECT * FROM environments WHERE id = ?",
+        params![env_id],
+        map_environment,
+    )?;
+    Ok(Json(updated))
+}
+
+async fn delete_environment(
+    State(state): State<AppState>,
+    Path(env_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let conn = lock_db(&state.db)?;
+    let changes = conn.execute(
+        "DELETE FROM environments WHERE id = ? AND project_id IN (SELECT id FROM projects WHERE owner_id = ?)",
+        params![env_id, LOCAL_USER_ID],
+    )?;
+    if changes == 0 {
+        return Err(AppError::not_found("Environment not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn list_http_requests(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> ApiResult<Json<Vec<SavedHttpRequest>>> {
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+    let mut stmt = conn.prepare(
+        "SELECT * FROM http_requests WHERE project_id = ? ORDER BY position ASC, created_at ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![project_id], map_http_request)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HttpReqDto {
+    folder: Option<String>,
+    name: Option<String>,
+    method: Option<String>,
+    url: Option<String>,
+    params: Option<Vec<KeyValueItem>>,
+    headers: Option<Vec<KeyValueItem>>,
+    auth: Option<HttpAuthConfig>,
+    body_type: Option<String>,
+    body: Option<String>,
+    pre_request_script: Option<String>,
+    test_script: Option<String>,
+}
+
+async fn create_http_request(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<HttpReqDto>,
+) -> ApiResult<(StatusCode, Json<SavedHttpRequest>)> {
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+    let id = Uuid::new_v4().to_string();
+    let folder = body.folder.unwrap_or_default().trim().to_string();
+    let name = body
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "New Request".to_string());
+    let method = body
+        .method
+        .unwrap_or_else(|| "GET".to_string())
+        .to_uppercase();
+    let url = body.url.unwrap_or_default();
+    let params_json =
+        serde_json::to_string(&body.params.unwrap_or_default()).unwrap_or_else(|_| "[]".to_string());
+    let headers_json = serde_json::to_string(&body.headers.unwrap_or_default())
+        .unwrap_or_else(|_| "[]".to_string());
+    let auth_json = serde_json::to_string(&body.auth.unwrap_or_default())
+        .unwrap_or_else(|_| "{}".to_string());
+    let body_type = body.body_type.unwrap_or_else(|| "none".to_string());
+    let req_body = body.body.unwrap_or_default();
+    let pre_script = body.pre_request_script.unwrap_or_default();
+    let test_script = body.test_script.unwrap_or_default();
+    let now = Utc::now().to_rfc3339();
+
+    let tx = conn.unchecked_transaction()?;
+    let max_pos: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(position), -1) FROM http_requests WHERE project_id = ?",
+        params![project_id],
+        |r| r.get(0),
+    )?;
+    let position = max_pos + 1;
+
+    tx.execute(
+        "INSERT INTO http_requests (id, project_id, folder, position, name, method, url, params, headers, auth, body_type, body, pre_request_script, test_script, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            id, project_id, folder, position, name, method, url, params_json, headers_json, auth_json,
+            body_type, req_body, pre_script, test_script, now, now
+        ],
+    )?;
+    if !folder.is_empty() {
+        tx.execute(
+            "INSERT OR IGNORE INTO http_folders (id, project_id, name, created_at) VALUES (?, ?, ?, ?)",
+            params![Uuid::new_v4().to_string(), project_id, folder, now],
+        )?;
+    }
+    tx.commit()?;
+
+    let created = conn.query_row(
+        "SELECT * FROM http_requests WHERE id = ?",
+        params![id],
+        map_http_request,
+    )?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn update_http_request(
+    State(state): State<AppState>,
+    Path(request_id): Path<String>,
+    Json(body): Json<HttpReqDto>,
+) -> ApiResult<Json<SavedHttpRequest>> {
+    let conn = lock_db(&state.db)?;
+    let existing = conn
+        .query_row(
+            "SELECT r.* FROM http_requests r JOIN projects p ON p.id = r.project_id WHERE r.id = ? AND p.owner_id = ?",
+            params![request_id, LOCAL_USER_ID],
+            map_http_request,
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("HTTP request not found"))?;
+
+    let folder = body
+        .folder
+        .map(|s| s.trim().to_string())
+        .unwrap_or(existing.folder);
+    let name = body
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(existing.name);
+    let method = body
+        .method
+        .map(|s| s.to_uppercase())
+        .unwrap_or(existing.method);
+    let url = body.url.unwrap_or(existing.url);
+    let params_val = body.params.unwrap_or(existing.params);
+    let headers_val = body.headers.unwrap_or(existing.headers);
+    let auth_val = body.auth.unwrap_or(existing.auth);
+    let body_type = body.body_type.unwrap_or(existing.body_type);
+    let req_body = body.body.unwrap_or(existing.body);
+    let pre_script = body.pre_request_script.unwrap_or(existing.pre_request_script);
+    let test_script = body.test_script.unwrap_or(existing.test_script);
+    let now = Utc::now().to_rfc3339();
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE http_requests SET folder = ?, name = ?, method = ?, url = ?, params = ?, headers = ?, auth = ?, body_type = ?, body = ?, pre_request_script = ?, test_script = ?, updated_at = ? WHERE id = ?",
+        params![
+            folder,
+            name,
+            method,
+            url,
+            serde_json::to_string(&params_val).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::to_string(&headers_val).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::to_string(&auth_val).unwrap_or_else(|_| "{}".to_string()),
+            body_type,
+            req_body,
+            pre_script,
+            test_script,
+            now,
+            request_id
+        ],
+    )?;
+    if !folder.is_empty() {
+        tx.execute(
+            "INSERT OR IGNORE INTO http_folders (id, project_id, name, created_at) VALUES (?, ?, ?, ?)",
+            params![Uuid::new_v4().to_string(), existing.project_id, folder, now],
+        )?;
+    }
+    tx.commit()?;
+
+    let updated = conn.query_row(
+        "SELECT * FROM http_requests WHERE id = ?",
+        params![request_id],
+        map_http_request,
+    )?;
+    Ok(Json(updated))
+}
+
+async fn delete_http_request(
+    State(state): State<AppState>,
+    Path(request_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let conn = lock_db(&state.db)?;
+    let changes = conn.execute(
+        "DELETE FROM http_requests WHERE id = ? AND project_id IN (SELECT id FROM projects WHERE owner_id = ?)",
+        params![request_id, LOCAL_USER_ID],
+    )?;
+    if changes == 0 {
+        return Err(AppError::not_found("HTTP request not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn reorder_http_requests(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<ReorderReq>,
+) -> ApiResult<Json<Value>> {
+    let items = body
+        .items
+        .ok_or_else(|| AppError::bad_request("items array is required"))?;
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut stmt = tx.prepare(
+            "UPDATE http_requests SET folder = ?, position = ? WHERE id = ? AND project_id = ?",
+        )?;
+        for item in items {
+            let folder = item.folder.unwrap_or_default().trim().to_string();
+            let pos = item.position.round() as i64;
+            stmt.execute(params![folder, pos, item.id, project_id])?;
+        }
+    }
+    tx.commit()?;
+    Ok(Json(json!({ "reordered": true })))
+}
+
+async fn list_http_folders(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> ApiResult<Json<Vec<String>>> {
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+    let mut stmt =
+        conn.prepare("SELECT name FROM http_folders WHERE project_id = ? ORDER BY name ASC")?;
+    let names = stmt
+        .query_map(params![project_id], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(names))
+}
+
+async fn create_http_folder(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<CreateFolderReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let name = body.name.unwrap_or_default().trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::bad_request("Folder name is required"));
+    }
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM http_folders WHERE project_id = ? AND name = ?)",
+        params![project_id, name],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Err(AppError::conflict(format!(
+            "Folder \"{}\" already exists",
+            name
+        )));
+    }
+    conn.execute(
+        "INSERT INTO http_folders (id, project_id, name, created_at) VALUES (?, ?, ?, ?)",
+        params![
+            Uuid::new_v4().to_string(),
+            project_id,
+            name,
+            Utc::now().to_rfc3339()
+        ],
+    )?;
+    Ok((StatusCode::CREATED, Json(json!({ "name": name }))))
+}
+
+async fn rename_http_folder(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<RenameFolderReq>,
+) -> ApiResult<Json<Value>> {
+    let old_name = body.old_name.unwrap_or_default().trim().to_string();
+    let new_name = body.new_name.unwrap_or_default().trim().to_string();
+    if old_name.is_empty() || new_name.is_empty() {
+        return Err(AppError::bad_request(
+            "Both oldName and newName are required",
+        ));
+    }
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE http_folders SET name = ? WHERE project_id = ? AND name = ?",
+        params![new_name, project_id, old_name],
+    )?;
+    tx.execute(
+        "UPDATE http_requests SET folder = ? WHERE project_id = ? AND folder = ?",
+        params![new_name, project_id, old_name],
+    )?;
+    tx.commit()?;
+    Ok(Json(
+        json!({ "renamed": true, "oldName": old_name, "newName": new_name }),
+    ))
+}
+
+async fn delete_http_folder(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<DeleteFolderReq>,
+) -> ApiResult<Json<Value>> {
+    let folder_name = body.folder_name.unwrap_or_default().trim().to_string();
+    if folder_name.is_empty() {
+        return Err(AppError::bad_request("folderName is required"));
+    }
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM http_folders WHERE project_id = ? AND name = ?",
+        params![project_id, folder_name],
+    )?;
+    let deleted_requests = tx.execute(
+        "DELETE FROM http_requests WHERE project_id = ? AND folder = ?",
+        params![project_id, folder_name],
+    )?;
+    tx.commit()?;
+    Ok(Json(
+        json!({ "deleted": true, "deletedRequests": deleted_requests }),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1603,7 +2278,7 @@ async fn handle_mock_request(
 
     if let Ok(conn) = lock_db(&state.db) {
         let _ = conn.execute(
-            "INSERT INTO request_logs (id, project_id, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO request_logs (id, project_id, source, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at) VALUES (?, ?, 'mock', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 log_id,
                 project.id,
@@ -1626,7 +2301,7 @@ async fn handle_mock_request(
             ],
         );
         let _ = conn.execute(
-            "DELETE FROM request_logs WHERE project_id = ? AND id NOT IN (SELECT id FROM request_logs WHERE project_id = ? ORDER BY created_at DESC LIMIT 500)",
+            "DELETE FROM request_logs WHERE project_id = ? AND source = 'mock' AND id NOT IN (SELECT id FROM request_logs WHERE project_id = ? AND source = 'mock' ORDER BY created_at DESC LIMIT 500)",
             params![project.id, project.id],
         );
         if let Ok(entry) =

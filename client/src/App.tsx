@@ -4,6 +4,7 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { EndpointHeader } from './components/EndpointHeader';
 import { EndpointModal } from './components/EndpointModal';
 import { EndpointsSidebar } from './components/EndpointsSidebar';
+import { HttpClientPanel } from './components/HttpClientPanel';
 import { ImportPostmanModal } from './components/ImportPostmanModal';
 import { LiveLogsPanel } from './components/LiveLogsPanel';
 import { InteractiveTour } from './components/InteractiveTour';
@@ -12,11 +13,17 @@ import { ProjectModal } from './components/ProjectModal';
 import { RuleEditor } from './components/RuleEditor';
 import { RulesList } from './components/RulesList';
 import { SettingsModal } from './components/SettingsModal';
+import { ShareLanModal } from './components/ShareLanModal';
 import { TryItModal } from './components/TryItModal';
 import { Button } from './components/ui/Button';
 import { LoadingOverlay } from './components/ui/LoadingOverlay';
 import { ResizeHandle } from './components/ui/ResizeHandle';
 import type { Endpoint, HttpMethod, Project, RequestLog, ResponseRule } from './types';
+import {
+  downloadJsonFile,
+  exportHttpRequestsToPostman,
+  exportMockEndpointsToPostman,
+} from './utils/postman';
 
 interface AppProps {
   userId?: string;
@@ -33,7 +40,9 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
   const [rules, setRules] = useState<ResponseRule[]>([]);
   const [activeRuleId, setActiveRuleId] = useState<string>('');
   const [logs, setLogs] = useState<RequestLog[]>([]);
+  const [httpLogs, setHttpLogs] = useState<RequestLog[]>([]);
 
+  const [workspaceMode, setWorkspaceMode] = useState<'mock' | 'http'>('mock');
   const [mainTab, setMainTab] = useState<'endpoints' | 'logs'>('endpoints');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [endpointsWidthPct, setEndpointsWidthPct] = useState(24);
@@ -51,9 +60,13 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
   const [confirmDeactivateEp, setConfirmDeactivateEp] = useState<Endpoint | null>(null);
   const [confirmDeleteEp, setConfirmDeleteEp] = useState<Endpoint | null>(null);
   const [confirmDeleteRule, setConfirmDeleteRule] = useState<ResponseRule | null>(null);
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState<Project | null>(null);
   const [tryItOpen, setTryItOpen] = useState(false);
   const [importPostmanOpen, setImportPostmanOpen] = useState(false);
+  const [httpImportOpen, setHttpImportOpen] = useState(false);
+  const [httpRefreshKey, setHttpRefreshKey] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shareLanOpen, setShareLanOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [autoSaving, setAutoSaving] = useState(false);
   const [initialLoaded, setInitialLoaded] = useState(false);
@@ -63,7 +76,9 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
 
   const startTour = () => {
     setMainTab('endpoints');
-    setSidebarOpen(true);
+    if (workspaceMode === 'mock') {
+      setSidebarOpen(true);
+    }
     setGuideOpen(true);
   };
 
@@ -123,16 +138,19 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
       setEndpoints([]);
       setFolders([]);
       setLogs([]);
+      setHttpLogs([]);
       return;
     }
-    const [eps, folderList, projectLogs] = await Promise.all([
+    const [eps, folderList, mockLogList, httpLogList] = await Promise.all([
       api.listEndpoints(projectId),
       api.listFolders(projectId),
-      api.listLogs(projectId, 100),
+      api.listLogs(projectId, 100, 'mock'),
+      api.listLogs(projectId, 100, 'http_client'),
     ]);
     setEndpoints(eps);
     setFolders(folderList);
-    setLogs(projectLogs);
+    setLogs(mockLogList);
+    setHttpLogs(httpLogList);
     setActiveEndpointId((prev) => {
       if (prev && eps.some((e) => e.id === prev)) return prev;
       return eps[0]?.id ?? '';
@@ -191,12 +209,9 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
     }
   };
 
-  const handleDeleteProject = async () => {
+  const handleDeleteProject = () => {
     if (!activeProject) return;
-    if (!window.confirm(`Delete project "${activeProject.name}" and all its endpoints?`)) return;
-    await api.deleteProject(activeProject.id);
-    setActiveProjectId('');
-    await loadProjects();
+    setConfirmDeleteProject(activeProject);
   };
 
   const handleSaveEndpoint = async (data: {
@@ -348,8 +363,9 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
         activeProject={activeProject}
         activeProjectId={activeProjectId}
         mainTab={mainTab}
+        workspaceMode={workspaceMode}
         sidebarOpen={sidebarOpen}
-        logsCount={logs.length}
+        logsCount={workspaceMode === 'http' ? httpLogs.length : logs.length}
         copiedUrl={copiedUrl}
         shareableBaseUrl={shareableBaseUrl}
         onSelectProject={setActiveProjectId}
@@ -364,7 +380,30 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
         }}
         onDeleteProject={handleDeleteProject}
         onCopyUrl={() => copyShareUrl(shareableBaseUrl)}
-        onTabChange={setMainTab}
+        onTabChange={(tab) => {
+          setMainTab(tab);
+          if (tab === 'logs' && activeProjectId) {
+            const source = workspaceMode === 'http' ? 'http_client' : 'mock';
+            api.listLogs(activeProjectId, 100, source).then((list) => {
+              if (source === 'http_client') setHttpLogs(list);
+              else setLogs(list);
+            }).catch(() => {});
+          }
+        }}
+        onWorkspaceModeChange={setWorkspaceMode}
+        onImportHttpPostman={() => setHttpImportOpen(true)}
+        onExportHttpPostman={async () => {
+          if (!activeProject) return;
+          const list = await api.listHttpRequests(activeProject.id);
+          if (list.length === 0) return;
+          const collection = exportHttpRequestsToPostman({
+            projectName: activeProject.name,
+            projectId: activeProject.id,
+            requests: list,
+          });
+          downloadJsonFile(`${activeProject.slug}-http-client.postman_collection.json`, collection);
+        }}
+        onOpenShareLan={() => setShareLanOpen(true)}
         onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
         onOpenGuide={startTour}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -395,10 +434,72 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
       ) : mainTab === 'logs' ? (
         <main className="flex-1 overflow-hidden">
           <LiveLogsPanel
+            key={`${activeProject.id}-${workspaceMode}`}
             projectId={activeProject.id}
-            initialLogs={logs}
+            source={workspaceMode === 'http' ? 'http_client' : 'mock'}
+            initialLogs={workspaceMode === 'http' ? httpLogs : logs}
             onClearLogs={async () => {
-              await api.clearLogs(activeProject.id);
+              const source = workspaceMode === 'http' ? 'http_client' : 'mock';
+              await api.clearLogs(activeProject.id, source);
+              if (source === 'http_client') setHttpLogs([]);
+              else setLogs([]);
+            }}
+          />
+        </main>
+      ) : workspaceMode === 'http' ? (
+        <main className="flex flex-1 overflow-hidden">
+          <HttpClientPanel
+            projectId={activeProjectId}
+            refreshKey={httpRefreshKey}
+            onSaveAsMock={async ({
+              method,
+              path,
+              endpointName,
+              ruleName,
+              isDefault,
+              statusCode,
+              responseHeaders,
+              responseBody,
+            }) => {
+              if (!activeProjectId) return;
+              const normPath = path.startsWith('/') ? path : `/${path}`;
+              let targetEp = endpoints.find(
+                (ep) => ep.method === method && ep.path === normPath
+              );
+              if (!targetEp) {
+                targetEp = await api.createEndpoint(activeProjectId, {
+                  method,
+                  path: normPath,
+                  name: endpointName,
+                  enabled: true,
+                });
+              }
+              const cleanHeaders: Record<string, string> = {};
+              for (const [k, v] of Object.entries(responseHeaders)) {
+                const lower = k.toLowerCase();
+                if (
+                  lower === 'content-length' ||
+                  lower === 'transfer-encoding' ||
+                  lower === 'content-encoding' ||
+                  lower === 'connection'
+                ) {
+                  continue;
+                }
+                cleanHeaders[k] = v;
+              }
+              if (Object.keys(cleanHeaders).length === 0) {
+                cleanHeaders['Content-Type'] = 'application/json';
+              }
+              await api.createRule(targetEp.id, {
+                name: ruleName,
+                statusCode,
+                responseHeaders: cleanHeaders,
+                responseBody,
+                isDefault,
+              });
+              await loadProjectData(activeProjectId);
+              setActiveEndpointId(targetEp.id);
+              await loadRules(targetEp.id);
             }}
           />
         </main>
@@ -425,6 +526,23 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
                     setEndpointModalOpen(true);
                   }}
                   onImportPostman={() => setImportPostmanOpen(true)}
+                  onExportPostman={async () => {
+                    if (!activeProject || endpoints.length === 0) return;
+                    const rulesEntries = await Promise.all(
+                      endpoints.map(async (ep) => [ep.id, await api.listRules(ep.id)] as const)
+                    );
+                    const rulesByEndpoint = Object.fromEntries(rulesEntries);
+                    const collection = exportMockEndpointsToPostman({
+                      project: activeProject,
+                      baseUrl: shareableBaseUrl,
+                      endpoints,
+                      rulesByEndpoint,
+                    });
+                    downloadJsonFile(
+                      `${activeProject.slug}-mockshare.postman_collection.json`,
+                      collection
+                    );
+                  }}
                   onEdit={(ep) => {
                     setEditingEndpoint(ep);
                     setDefaultEndpointFolder(ep.folder);
@@ -579,6 +697,25 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
       />
 
       <ConfirmModal
+        open={Boolean(confirmDeleteProject)}
+        title="Delete Project?"
+        message={
+          confirmDeleteProject
+            ? `Project "${confirmDeleteProject.name}" (/m/${confirmDeleteProject.slug}) and all of its endpoints, rules, HTTP requests, and logs will be permanently deleted.`
+            : ''
+        }
+        confirmLabel="Delete Project"
+        cancelLabel="Cancel"
+        onClose={() => setConfirmDeleteProject(null)}
+        onConfirm={async () => {
+          if (!confirmDeleteProject) return;
+          await api.deleteProject(confirmDeleteProject.id);
+          setActiveProjectId('');
+          await loadProjects();
+        }}
+      />
+
+      <ConfirmModal
         open={Boolean(confirmDeactivateEp)}
         title="Deactivate Endpoint?"
         message={
@@ -633,11 +770,16 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
           await loadRules(activeEndpointId);
         }}
       />
-      <InteractiveTour open={guideOpen} onClose={handleCloseGuide} />
+      <InteractiveTour open={guideOpen} mode={workspaceMode} onClose={handleCloseGuide} />
       <SettingsModal
         open={settingsOpen}
         activeProjectSlug={activeProject?.slug}
         onClose={() => setSettingsOpen(false)}
+      />
+      <ShareLanModal
+        open={shareLanOpen}
+        project={activeProject}
+        onClose={() => setShareLanOpen(false)}
       />
       <ImportPostmanModal
         open={importPostmanOpen}
@@ -666,6 +808,32 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
             await api.importEndpoints(targetProjectId, importedEndpoints);
             await loadProjectData(targetProjectId);
           }
+        }}
+      />
+      <ImportPostmanModal
+        mode="http"
+        open={httpImportOpen}
+        activeProject={activeProject}
+        onClose={() => setHttpImportOpen(false)}
+        onImport={async ({ endpoints: importedEndpoints }) => {
+          if (!activeProjectId) return;
+          for (const item of importedEndpoints) {
+            const reqPayload = item.httpRequest ?? {
+              folder: item.folder,
+              name: item.name,
+              method: item.method,
+              url: item.path,
+              params: [],
+              headers: [],
+              auth: { type: 'none' as const },
+              bodyType: 'none' as const,
+              body: '',
+              preRequestScript: '',
+              testScript: '',
+            };
+            await api.createHttpRequest(activeProjectId, reqPayload);
+          }
+          setHttpRefreshKey((k) => k + 1);
         }}
       />
       <LoadingOverlay visible={autoSaving} label="Saving rule..." />

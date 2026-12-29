@@ -84,6 +84,7 @@ pub struct ResponseRule {
 pub struct RequestLog {
     pub id: String,
     pub project_id: String,
+    pub source: String,
     pub endpoint_id: Option<String>,
     pub rule_id: Option<String>,
     pub rule_name: Option<String>,
@@ -110,4 +111,66 @@ pub struct AppSettings {
     pub guide_seen: bool,
     #[serde(default)]
     pub default_passthrough_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyValueItem {
+    pub key: String,
+    pub value: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpAuthConfig {
+    #[serde(rename = "type", default = "default_auth_none")]
+    pub auth_type: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+fn default_auth_none() -> String {
+    "none".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Environment {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub variables: Vec<KeyValueItem>,
+    pub is_active: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedHttpRequest {
+    pub id: String,
+    pub project_id: String,
+    pub folder: String,
+    pub position: i64,
+    pub name: String,
+    pub method: String,
+    pub url: String,
+    pub params: Vec<KeyValueItem>,
+    pub headers: Vec<KeyValueItem>,
+    pub auth: HttpAuthConfig,
+    pub body_type: String,
+    pub body: String,
+    pub pre_request_script: String,
+    pub test_script: String,
+    pub created_at: String,
+    pub updated_at: String,
 }

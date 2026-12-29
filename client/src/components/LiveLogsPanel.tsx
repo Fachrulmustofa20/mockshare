@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Activity, ArrowUpRight, Layers, Pause, Play, Trash2 } from 'lucide-react';
+import { Activity, ArrowUpRight, Layers, Pause, Play, Send, Trash2 } from 'lucide-react';
 import type { RequestLog } from '../types';
 import { MethodBadge } from './MethodBadge';
 import { Button } from './ui/Button';
@@ -9,7 +9,21 @@ function isPassthroughLog(log: RequestLog): boolean {
   return name.startsWith('Pass-through') || name.startsWith('Default Pass-through');
 }
 
-function ModeBadge({ isPassthrough }: { isPassthrough: boolean }) {
+function ModeBadge({
+  source,
+  isPassthrough,
+}: {
+  source: 'mock' | 'http_client';
+  isPassthrough: boolean;
+}) {
+  if (source === 'http_client') {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 rounded bg-[#247BA0]/12 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#247BA0]">
+        <Send className="h-2.5 w-2.5" />
+        HTTP Client
+      </span>
+    );
+  }
   return isPassthrough ? (
     <span className="inline-flex shrink-0 items-center gap-1 rounded bg-[#247BA0]/12 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#247BA0]">
       <ArrowUpRight className="h-2.5 w-2.5" />
@@ -25,11 +39,17 @@ function ModeBadge({ isPassthrough }: { isPassthrough: boolean }) {
 
 interface LiveLogsPanelProps {
   projectId: string;
+  source: 'mock' | 'http_client';
   initialLogs: RequestLog[];
   onClearLogs: () => Promise<void>;
 }
 
-export function LiveLogsPanel({ projectId, initialLogs, onClearLogs }: LiveLogsPanelProps) {
+export function LiveLogsPanel({
+  projectId,
+  source,
+  initialLogs,
+  onClearLogs,
+}: LiveLogsPanelProps) {
   const [logs, setLogs] = useState<RequestLog[]>(initialLogs);
   const [selectedLog, setSelectedLog] = useState<RequestLog | null>(null);
   const [paused, setPaused] = useState(false);
@@ -42,10 +62,11 @@ export function LiveLogsPanel({ projectId, initialLogs, onClearLogs }: LiveLogsP
   useEffect(() => {
     if (!projectId || paused) return;
 
-    const evtSource = new EventSource(`/api/projects/${projectId}/logs/stream`);
+    const evtSource = new EventSource(`/api/projects/${projectId}/logs/stream?source=${source}`);
     evtSource.addEventListener('log', (event) => {
       try {
         const entry = JSON.parse((event as MessageEvent).data) as RequestLog;
+        if ((entry.source ?? 'mock') !== source) return;
         setLogs((prev) => [entry, ...prev].slice(0, 200));
         setSelectedLog((prev) => prev ?? entry);
       } catch {
@@ -56,7 +77,7 @@ export function LiveLogsPanel({ projectId, initialLogs, onClearLogs }: LiveLogsP
     return () => {
       evtSource.close();
     };
-  }, [projectId, paused]);
+  }, [projectId, paused, source]);
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
@@ -67,7 +88,7 @@ export function LiveLogsPanel({ projectId, initialLogs, onClearLogs }: LiveLogsP
             aria-hidden="true"
           />
           <h2 className="text-xs font-semibold uppercase tracking-wider text-[#50514F]">
-            Live Request Logs ({logs.length})
+            {source === 'http_client' ? 'HTTP Client Live Logs' : 'MockShare Live Logs'} ({logs.length})
           </h2>
         </div>
 
@@ -98,9 +119,15 @@ export function LiveLogsPanel({ projectId, initialLogs, onClearLogs }: LiveLogsP
       {logs.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-[#78716C]">
           <Activity className="mb-2.5 h-7 w-7 opacity-35" />
-          <p className="text-sm font-medium text-[#44403C]">Waiting for incoming mock requests</p>
+          <p className="text-sm font-medium text-[#44403C]">
+            {source === 'http_client'
+              ? 'Waiting for HTTP Client requests'
+              : 'Waiting for incoming mock requests'}
+          </p>
           <p className="mt-1 text-xs text-[#78716C]">
-            Send a request to your project&apos;s shareable URL to inspect it live.
+            {source === 'http_client'
+              ? 'Send a request from HTTP Client to inspect it live.'
+              : "Send a request to your project's shareable URL to inspect it live."}
           </p>
         </div>
       ) : (
@@ -132,13 +159,15 @@ export function LiveLogsPanel({ projectId, initialLogs, onClearLogs }: LiveLogsP
                       <span className="truncate font-mono text-xs text-[#1C1917]">{log.fullUrl}</span>
                     </div>
                     <div className="mt-1 flex items-center gap-2 text-[11px] text-[#78716C]">
-                      <ModeBadge isPassthrough={passthrough} />
+                      <ModeBadge source={source} isPassthrough={passthrough} />
                       <span className="truncate">
                         {log.matched
                           ? (log.ruleName ?? 'Matched')
-                          : passthrough
-                            ? (log.ruleName ?? 'Pass-through Failed')
-                            : 'Unmatched (404)'}
+                          : source === 'http_client'
+                            ? (log.ruleName ?? 'Request Failed')
+                            : passthrough
+                              ? (log.ruleName ?? 'Pass-through Failed')
+                              : 'Unmatched (404)'}
                       </span>
                       <span>·</span>
                       <span className="shrink-0 tabular-nums">
@@ -167,7 +196,7 @@ export function LiveLogsPanel({ projectId, initialLogs, onClearLogs }: LiveLogsP
                   <div className="flex items-center gap-2">
                     <MethodBadge method={selectedLog.method} />
                     <code className="font-mono text-xs text-[#1C1917]">{selectedLog.fullUrl}</code>
-                    <ModeBadge isPassthrough={isPassthroughLog(selectedLog)} />
+                    <ModeBadge source={source} isPassthrough={isPassthroughLog(selectedLog)} />
                   </div>
                   <div className="flex items-center gap-3 text-xs tabular-nums">
                     <span className="font-mono text-[#44403C]">

@@ -1,6 +1,7 @@
-import { CheckSquare, FileJson, Folder, Square, Upload } from 'lucide-react';
+import { CheckSquare, FileJson, Folder, Square, Terminal, Upload } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import type { Project } from '../types';
+import { parseMultipleCurlCommands, toMockMethod } from '../utils/curl';
 import {
   parsePostmanCollection,
   slugifyProjectName,
@@ -13,6 +14,7 @@ import { Input } from './ui/Input';
 
 interface ImportPostmanModalProps {
   open: boolean;
+  mode?: 'mock' | 'http';
   activeProject: Project | null;
   onClose: () => void;
   onImport: (params: {
@@ -26,6 +28,7 @@ interface ImportPostmanModalProps {
 
 export function ImportPostmanModal({
   open,
+  mode = 'mock',
   activeProject,
   onClose,
   onImport,
@@ -37,7 +40,9 @@ export function ImportPostmanModal({
   const [newProjectName, setNewProjectName] = useState('');
   const [newProjectSlug, setNewProjectSlug] = useState('');
   const [pasteMode, setPasteMode] = useState(false);
+  const [importSource, setImportSource] = useState<'postman' | 'curl'>('postman');
   const [rawPaste, setRawPaste] = useState('');
+  const [rawCurl, setRawCurl] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
 
@@ -49,11 +54,55 @@ export function ImportPostmanModal({
       setNewProjectName('');
       setNewProjectSlug('');
       setPasteMode(false);
+      setImportSource('postman');
       setRawPaste('');
+      setRawCurl('');
       setError(null);
       setImporting(false);
     }
   }, [open, activeProject]);
+
+  const applyParsedCurl = (curlText: string) => {
+    setError(null);
+    try {
+      const list = parseMultipleCurlCommands(curlText);
+      const endpoints = list.map((item, idx) => ({
+        id: `curl-${idx}-${item.method}-${item.path}`,
+        folder: '',
+        method: toMockMethod(item.method),
+        path: item.path,
+        name: item.name,
+        rules: [],
+        httpRequest: {
+          folder: '',
+          name: item.name,
+          method: item.method,
+          url: item.baseUrl,
+          params: item.params,
+          headers: item.headers,
+          auth: item.auth,
+          bodyType: item.bodyType,
+          body: item.body,
+          preRequestScript: '',
+          testScript: '',
+        },
+      }));
+      const result: ParsedPostmanCollection = {
+        collectionName: 'Imported cURL Endpoints',
+        description: 'Imported from cURL command(s)',
+        folders: [],
+        endpoints,
+        exampleCount: 0,
+      };
+      setParsed(result);
+      setSelectedIds(new Set(endpoints.map((ep) => ep.id)));
+      setNewProjectName(result.collectionName);
+      setNewProjectSlug(slugifyProjectName(result.collectionName));
+    } catch (err) {
+      setParsed(null);
+      setError(err instanceof Error ? err.message : 'Failed to parse cURL command.');
+    }
+  };
 
   const applyParsedJson = (rawText: string) => {
     setError(null);
@@ -131,79 +180,140 @@ export function ImportPostmanModal({
     <ModalDialog
       open={open}
       onClose={onClose}
-      title="Import Postman Collection"
+      title={mode === 'http' ? 'Import HTTP Requests (Postman / cURL)' : 'Import Endpoints (Postman / cURL)'}
       maxWidthClass="max-w-2xl"
     >
       <form onSubmit={handleSubmit} className="space-y-5 p-6">
         <p className="text-xs leading-relaxed text-[#50514F]/70">
-          Upload a Postman Collection v2.0 / v2.1 JSON export to create endpoints and saved example responses.
+          Import endpoints from a Postman Collection (v2.0 / v2.1 JSON) or paste one or more cURL commands.
         </p>
         {!parsed ? (
           <div className="space-y-3">
-            {!pasteMode ? (
-              <label
-                htmlFor={fileInputId}
-                onDragOver={(e) => {
-                  e.preventDefault();
+            <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#E2E1DC] bg-[#F5F5F4] p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setImportSource('postman');
+                  setError(null);
                 }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  handleFileChange(e.dataTransfer.files?.[0]);
-                }}
-                className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-[#D6D3CD] bg-[#FAF9F6] px-6 py-8 text-center transition hover:border-[#247BA0] hover:bg-[#247BA0]/[0.03]"
+                className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                  importSource === 'postman'
+                    ? 'bg-white text-[#50514F] shadow-xs'
+                    : 'text-[#50514F]/65 hover:text-[#50514F]'
+                }`}
               >
-                <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-[#247BA0]/10 text-[#247BA0]">
-                  <Upload className="h-5 w-5" />
-                </div>
-                <p className="text-sm font-medium text-[#50514F]">
-                  Click to choose or drop Postman <code className="font-mono">.json</code> file
-                </p>
-                <p className="mt-1 text-xs text-[#50514F]/60">
-                  In Postman: Collection &rarr; Export &rarr; Collection v2.1 (recommended)
-                </p>
-                <input
-                  id={fileInputId}
-                  type="file"
-                  accept=".json,application/json"
-                  className="hidden"
-                  onChange={(e) => handleFileChange(e.target.files?.[0])}
-                />
-              </label>
-            ) : (
+                <FileJson className="h-3.5 w-3.5 text-[#247BA0]" />
+                Postman Collection
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setImportSource('curl');
+                  setError(null);
+                }}
+                className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                  importSource === 'curl'
+                    ? 'bg-white text-[#50514F] shadow-xs'
+                    : 'text-[#50514F]/65 hover:text-[#50514F]'
+                }`}
+              >
+                <Terminal className="h-3.5 w-3.5 text-[#247BA0]" />
+                cURL Command
+              </button>
+            </div>
+
+            {importSource === 'curl' ? (
               <div className="space-y-2">
                 <textarea
-                  value={rawPaste}
-                  onChange={(e) => setRawPaste(e.target.value)}
+                  value={rawCurl}
+                  onChange={(e) => setRawCurl(e.target.value)}
                   rows={8}
-                  placeholder="Paste Postman Collection JSON here..."
+                  placeholder={`curl -X POST 'https://api.example.com/v1/orders' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"item": "LAPTOP"}'`}
                   className="w-full rounded-lg border border-[#E2E1DC] bg-[#F5F5F4]/60 p-3 font-mono text-xs text-[#50514F] focus:border-[#247BA0] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#247BA0]/20"
                 />
-                <div className="flex justify-end">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-[#50514F]/60">
+                    Supports single or multiple cURL commands.
+                  </span>
                   <Button
                     type="button"
                     variant="primary"
                     size="sm"
-                    onClick={() => applyParsedJson(rawPaste)}
-                    disabled={!rawPaste.trim()}
+                    onClick={() => applyParsedCurl(rawCurl)}
+                    disabled={!rawCurl.trim()}
                   >
-                    Parse JSON
+                    Parse cURL
                   </Button>
                 </div>
               </div>
-            )}
+            ) : (
+              <>
+                {!pasteMode ? (
+                  <label
+                    htmlFor={fileInputId}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleFileChange(e.dataTransfer.files?.[0]);
+                    }}
+                    className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-[#D6D3CD] bg-[#FAF9F6] px-6 py-8 text-center transition hover:border-[#247BA0] hover:bg-[#247BA0]/[0.03]"
+                  >
+                    <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-[#247BA0]/10 text-[#247BA0]">
+                      <Upload className="h-5 w-5" />
+                    </div>
+                    <p className="text-sm font-medium text-[#50514F]">
+                      Click to choose or drop Postman <code className="font-mono">.json</code> file
+                    </p>
+                    <p className="mt-1 text-xs text-[#50514F]/60">
+                      In Postman: Collection &rarr; Export &rarr; Collection v2.1 (recommended)
+                    </p>
+                    <input
+                      id={fileInputId}
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={(e) => handleFileChange(e.target.files?.[0])}
+                    />
+                  </label>
+                ) : (
+                  <div className="space-y-2">
+                    <textarea
+                      value={rawPaste}
+                      onChange={(e) => setRawPaste(e.target.value)}
+                      rows={8}
+                      placeholder="Paste Postman Collection JSON here..."
+                      className="w-full rounded-lg border border-[#E2E1DC] bg-[#F5F5F4]/60 p-3 font-mono text-xs text-[#50514F] focus:border-[#247BA0] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#247BA0]/20"
+                    />
+                    <div className="flex justify-end">
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        onClick={() => applyParsedJson(rawPaste)}
+                        disabled={!rawPaste.trim()}
+                      >
+                        Parse JSON
+                      </Button>
+                    </div>
+                  </div>
+                )}
 
-            <div className="flex items-center justify-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setPasteMode((p) => !p);
-                  setError(null);
-                }}
-                className="text-xs font-medium text-[#247BA0] hover:underline"
-              >
-                {pasteMode ? 'Or upload a .json file instead' : 'Or paste collection JSON'}
-              </button>
-            </div>
+                <div className="flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPasteMode((p) => !p);
+                      setError(null);
+                    }}
+                    className="text-xs font-medium text-[#247BA0] hover:underline"
+                  >
+                    {pasteMode ? 'Or upload a .json file instead' : 'Or paste collection JSON'}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         ) : (
           <div className="space-y-4">
@@ -234,8 +344,9 @@ export function ImportPostmanModal({
               </Button>
             </div>
 
-            {/* Target selection */}
-            <div className="space-y-2.5">
+            {/* Target selection (MockShare only) */}
+            {mode === 'mock' && (
+              <div className="space-y-2.5">
               <span className="block text-xs font-medium text-[#50514F]">Import Destination</span>
               <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#E2E1DC] bg-[#F5F5F4] p-1">
                 <button
@@ -299,7 +410,8 @@ export function ImportPostmanModal({
                   </div>
                 </div>
               )}
-            </div>
+              </div>
+            )}
 
             {/* Endpoints preview list */}
             <div className="space-y-1.5">

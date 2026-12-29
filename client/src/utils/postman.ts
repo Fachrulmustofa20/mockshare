@@ -1,4 +1,13 @@
-import type { HttpMethod } from '../types';
+import type {
+  Endpoint,
+  HttpAuthConfig,
+  HttpBodyType,
+  HttpMethod,
+  KeyValueItem,
+  Project,
+  ResponseRule,
+  SavedHttpRequest,
+} from '../types';
 
 export interface ParsedPostmanRule {
   name: string;
@@ -8,6 +17,20 @@ export interface ParsedPostmanRule {
   isDefault: boolean;
 }
 
+export interface ParsedPostmanHttpRequest {
+  folder: string;
+  name: string;
+  method: string;
+  url: string;
+  params: KeyValueItem[];
+  headers: KeyValueItem[];
+  auth: HttpAuthConfig;
+  bodyType: HttpBodyType;
+  body: string;
+  preRequestScript: string;
+  testScript: string;
+}
+
 export interface ParsedPostmanEndpoint {
   id: string;
   folder: string;
@@ -15,6 +38,7 @@ export interface ParsedPostmanEndpoint {
   path: string;
   name: string;
   rules: ParsedPostmanRule[];
+  httpRequest?: ParsedPostmanHttpRequest;
 }
 
 export interface ParsedPostmanCollection {
@@ -186,7 +210,14 @@ export function parsePostmanCollection(rawJson: string): ParsedPostmanCollection
       const item = rawItem as {
         name?: unknown;
         item?: unknown;
-        request?: { method?: unknown; url?: unknown };
+        event?: unknown;
+        request?: {
+          method?: unknown;
+          url?: unknown;
+          header?: unknown;
+          auth?: unknown;
+          body?: unknown;
+        };
         response?: unknown;
       };
 
@@ -199,7 +230,8 @@ export function parsePostmanCollection(rawJson: string): ParsedPostmanCollection
       }
 
       if (item.request && typeof item.request === 'object') {
-        const rawMethod = String(item.request.method ?? 'GET').toUpperCase() as HttpMethod;
+        const rawMethodStr = String(item.request.method ?? 'GET').toUpperCase();
+        const rawMethod = rawMethodStr as HttpMethod;
         const method = VALID_METHODS.has(rawMethod) ? rawMethod : 'ANY';
         const path = extractPathFromUrl(item.request.url);
         const name =
@@ -208,6 +240,99 @@ export function parsePostmanCollection(rawJson: string): ParsedPostmanCollection
             : `${method} ${path}`;
         const rules = parseSavedResponses(item.response);
         exampleCount += rules.length;
+
+        // Extract full HTTP Client request details
+        const rawUrl =
+          typeof item.request.url === 'string'
+            ? item.request.url
+            : item.request.url &&
+                typeof item.request.url === 'object' &&
+                typeof (item.request.url as { raw?: unknown }).raw === 'string'
+              ? String((item.request.url as { raw: string }).raw)
+              : path;
+        const cleanUrl = rawUrl.split('?')[0];
+        const params: KeyValueItem[] = [];
+        if (
+          item.request.url &&
+          typeof item.request.url === 'object' &&
+          Array.isArray((item.request.url as { query?: unknown }).query)
+        ) {
+          for (const q of (item.request.url as { query: unknown[] }).query) {
+            const qObj = q as { key?: unknown; value?: unknown; disabled?: unknown };
+            if (qObj && typeof qObj.key === 'string' && qObj.key.trim()) {
+              params.push({
+                key: qObj.key.trim(),
+                value: String(qObj.value ?? ''),
+                enabled: qObj.disabled !== true,
+              });
+            }
+          }
+        }
+
+        const headers: KeyValueItem[] = [];
+        if (Array.isArray(item.request.header)) {
+          for (const h of item.request.header) {
+            const hObj = h as { key?: unknown; value?: unknown; disabled?: unknown };
+            if (hObj && typeof hObj.key === 'string' && hObj.key.trim()) {
+              headers.push({
+                key: hObj.key.trim(),
+                value: String(hObj.value ?? ''),
+                enabled: hObj.disabled !== true,
+              });
+            }
+          }
+        }
+
+        let auth: HttpAuthConfig = { type: 'none' };
+        if (item.request.auth && typeof item.request.auth === 'object') {
+          const aObj = item.request.auth as {
+            type?: unknown;
+            bearer?: { key?: string; value?: string }[];
+            basic?: { key?: string; value?: string }[];
+          };
+          if (aObj.type === 'bearer' && Array.isArray(aObj.bearer)) {
+            const token = aObj.bearer.find((b) => b.key === 'token')?.value ?? '';
+            auth = { type: 'bearer', token };
+          } else if (aObj.type === 'basic' && Array.isArray(aObj.basic)) {
+            const username = aObj.basic.find((b) => b.key === 'username')?.value ?? '';
+            const password = aObj.basic.find((b) => b.key === 'password')?.value ?? '';
+            auth = { type: 'basic', username, password };
+          }
+        }
+
+        let bodyType: HttpBodyType = 'none';
+        let body = '';
+        if (item.request.body && typeof item.request.body === 'object') {
+          const bObj = item.request.body as {
+            mode?: unknown;
+            raw?: unknown;
+            options?: { raw?: { language?: unknown } };
+            urlencoded?: { key?: string; value?: string; disabled?: boolean }[];
+          };
+          if (bObj.mode === 'raw' && typeof bObj.raw === 'string') {
+            body = bObj.raw;
+            bodyType = bObj.options?.raw?.language === 'json' ? 'json' : 'raw';
+          } else if (bObj.mode === 'urlencoded' && Array.isArray(bObj.urlencoded)) {
+            bodyType = 'urlencoded';
+            body = bObj.urlencoded
+              .filter((u) => !u.disabled && u.key)
+              .map((u) => `${encodeURIComponent(u.key ?? '')}=${encodeURIComponent(u.value ?? '')}`)
+              .join('&');
+          }
+        }
+
+        let preRequestScript = '';
+        let testScript = '';
+        if (Array.isArray(item.event)) {
+          for (const ev of item.event) {
+            const evObj = ev as { listen?: unknown; script?: { exec?: unknown } };
+            const execLines = Array.isArray(evObj?.script?.exec)
+              ? evObj.script.exec.map((l) => String(l ?? '')).join('\n')
+              : '';
+            if (evObj.listen === 'prerequest') preRequestScript = execLines;
+            if (evObj.listen === 'test') testScript = execLines;
+          }
+        }
 
         if (currentFolder) {
           folderSet.add(currentFolder);
@@ -220,6 +345,19 @@ export function parsePostmanCollection(rawJson: string): ParsedPostmanCollection
           path,
           name,
           rules,
+          httpRequest: {
+            folder: currentFolder,
+            name,
+            method: rawMethodStr,
+            url: cleanUrl,
+            params,
+            headers,
+            auth,
+            bodyType,
+            body,
+            preRequestScript,
+            testScript,
+          },
         });
       }
     }
@@ -248,4 +386,247 @@ export function slugifyProjectName(input: string): string {
       .replace(/[^a-z0-9-]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'postman-import'
   );
+}
+
+const POSTMAN_SCHEMA_V21 =
+  'https://schema.getpostman.com/json/collection/v2.1.0/collection.json';
+
+function buildPostmanUrl(rawUrl: string, extraParams: KeyValueItem[] = []) {
+  const enabledParams = extraParams.filter((p) => p.key.trim().length > 0);
+  const queryString = enabledParams
+    .filter((p) => p.enabled)
+    .map((p) => `${encodeURIComponent(p.key.trim())}=${encodeURIComponent(p.value)}`)
+    .join('&');
+
+  const fullRaw =
+    queryString && rawUrl
+      ? `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}${queryString}`
+      : rawUrl;
+
+  const query = enabledParams.map((p) => ({
+    key: p.key.trim(),
+    value: p.value,
+    disabled: !p.enabled,
+  }));
+
+  // Parse protocol, host, port, path cleanly even when {{vars}} are present
+  const withoutQuery = (rawUrl || '').split('#')[0].split('?')[0].trim();
+  const protoMatch = /^(https?):\/\/([^/]+)(.*)$/i.exec(withoutQuery);
+  if (protoMatch) {
+    const protocol = protoMatch[1].toLowerCase();
+    const hostPort = protoMatch[2];
+    const restPath = protoMatch[3] || '/';
+    const [hostOnly, port] = hostPort.split(':');
+    return {
+      raw: fullRaw,
+      protocol,
+      host: hostOnly.split('.'),
+      ...(port ? { port } : {}),
+      path: restPath.split('/').filter(Boolean),
+      ...(query.length > 0 ? { query } : {}),
+    };
+  }
+
+  // Handle {{baseUrl}}/path
+  const varMatch = /^(\{\{[^}]+\}\})(.*)$/.exec(withoutQuery);
+  if (varMatch) {
+    return {
+      raw: fullRaw,
+      host: [varMatch[1]],
+      path: (varMatch[2] || '/').split('/').filter(Boolean),
+      ...(query.length > 0 ? { query } : {}),
+    };
+  }
+
+  return {
+    raw: fullRaw,
+    path: withoutQuery.split('/').filter(Boolean),
+    ...(query.length > 0 ? { query } : {}),
+  };
+}
+
+function groupItemsByFolder<T extends { folder: string }>(
+  items: T[],
+  mapItem: (item: T) => Record<string, unknown>
+): Record<string, unknown>[] {
+  const folderMap = new Map<string, Record<string, unknown>[]>();
+  const rootItems: Record<string, unknown>[] = [];
+
+  for (const item of items) {
+    const mapped = mapItem(item);
+    const folder = item.folder.trim();
+    if (!folder) {
+      rootItems.push(mapped);
+    } else {
+      const list = folderMap.get(folder) ?? [];
+      list.push(mapped);
+      folderMap.set(folder, list);
+    }
+  }
+
+  const folderEntries = Array.from(folderMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, children]) => ({
+      name,
+      item: children,
+    }));
+
+  return [...folderEntries, ...rootItems];
+}
+
+export function exportMockEndpointsToPostman(params: {
+  project: Project;
+  baseUrl: string;
+  endpoints: Endpoint[];
+  rulesByEndpoint: Record<string, ResponseRule[]>;
+}) {
+  const base = params.baseUrl.replace(/\/+$/, '');
+  const items = groupItemsByFolder(params.endpoints, (ep) => {
+    const method = ep.method === 'ANY' ? 'GET' : ep.method;
+    const urlObj = buildPostmanUrl(`${base}${ep.path}`);
+    const rules = params.rulesByEndpoint[ep.id] ?? [];
+
+    const request = {
+      method,
+      header: [],
+      url: urlObj,
+    };
+
+    const response = rules.map((rule) => ({
+      name: rule.name,
+      originalRequest: request,
+      status: String(rule.statusCode),
+      code: rule.statusCode,
+      _postman_previewlanguage: 'json',
+      header: Object.entries(rule.responseHeaders).map(([key, value]) => ({
+        key,
+        value,
+      })),
+      body: rule.responseBody,
+    }));
+
+    return {
+      name: ep.name || `${ep.method} ${ep.path}`,
+      request,
+      response,
+    };
+  });
+
+  return {
+    info: {
+      _postman_id: params.project.id,
+      name: `${params.project.name} (MockShare)`,
+      description: params.project.description || 'Exported from MockShare',
+      schema: POSTMAN_SCHEMA_V21,
+    },
+    item: items,
+  };
+}
+
+export function exportHttpRequestsToPostman(params: {
+  projectName: string;
+  projectId: string;
+  requests: SavedHttpRequest[];
+}) {
+  const items = groupItemsByFolder(params.requests, (req) => {
+    const header = req.headers
+      .filter((h) => h.key.trim().length > 0)
+      .map((h) => ({
+        key: h.key.trim(),
+        value: h.value,
+        disabled: !h.enabled,
+      }));
+
+    let auth: Record<string, unknown> | undefined;
+    if (req.auth?.type === 'bearer') {
+      auth = {
+        type: 'bearer',
+        bearer: [{ key: 'token', value: req.auth.token ?? '', type: 'string' }],
+      };
+    } else if (req.auth?.type === 'basic') {
+      auth = {
+        type: 'basic',
+        basic: [
+          { key: 'username', value: req.auth.username ?? '', type: 'string' },
+          { key: 'password', value: req.auth.password ?? '', type: 'string' },
+        ],
+      };
+    }
+
+    let body: Record<string, unknown> | undefined;
+    if (req.bodyType === 'json' || req.bodyType === 'raw') {
+      body = {
+        mode: 'raw',
+        raw: req.body,
+        ...(req.bodyType === 'json'
+          ? { options: { raw: { language: 'json' } } }
+          : {}),
+      };
+    } else if (req.bodyType === 'urlencoded') {
+      const urlencoded = req.body
+        .split('&')
+        .filter(Boolean)
+        .map((pair) => {
+          const [k, v = ''] = pair.split('=');
+          return { key: decodeURIComponent(k), value: decodeURIComponent(v), type: 'text' };
+        });
+      body = { mode: 'urlencoded', urlencoded };
+    }
+
+    const event: Record<string, unknown>[] = [];
+    if (req.preRequestScript?.trim()) {
+      event.push({
+        listen: 'prerequest',
+        script: {
+          type: 'text/javascript',
+          exec: req.preRequestScript.split('\n'),
+        },
+      });
+    }
+    if (req.testScript?.trim()) {
+      event.push({
+        listen: 'test',
+        script: {
+          type: 'text/javascript',
+          exec: req.testScript.split('\n'),
+        },
+      });
+    }
+
+    return {
+      name: req.name,
+      ...(event.length > 0 ? { event } : {}),
+      request: {
+        method: req.method,
+        ...(auth ? { auth } : {}),
+        header,
+        ...(body ? { body } : {}),
+        url: buildPostmanUrl(req.url, req.params),
+      },
+      response: [],
+    };
+  });
+
+  return {
+    info: {
+      _postman_id: params.projectId,
+      name: `${params.projectName} (HTTP Client)`,
+      description: 'Exported from MockShare HTTP Client',
+      schema: POSTMAN_SCHEMA_V21,
+    },
+    item: items,
+  };
+}
+
+export function downloadJsonFile(filename: string, data: unknown): void {
+  const json = JSON.stringify(data, null, 2);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }

@@ -7,22 +7,26 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.1.0)'
+        description: 'Release tag (e.g. v1.2.0)'
         required: true
-        default: 'v1.1.0'
+        default: 'v1.2.0'
 
 permissions:
   contents: write
 
 jobs:
   build:
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-latest
+            cmd: npm run tauri:build -- --bundles app
           - os: windows-latest
+            cmd: npm run tauri:build
           - os: ubuntu-latest
+            cmd: npm run tauri:build
 
     runs-on: ${{ matrix.os }}
 
@@ -35,6 +39,11 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
 
       - name: Install Linux dependencies
         if: matrix.os == 'ubuntu-latest'
@@ -49,7 +58,17 @@ jobs:
           npm --prefix client ci
 
       - name: Build Tauri App
-        run: npm run tauri:build
+        run: ${{ matrix.cmd }}
+
+      - name: Package macOS DMG & Archive (without Finder AppleScript)
+        if: matrix.os == 'macos-latest'
+        run: |
+          mkdir -p src-tauri/target/release/bundle/dmg
+          APP_PATH="src-tauri/target/release/bundle/macos/MockShare.app"
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          hdiutil create -volname "MockShare" -srcfolder "$APP_PATH" -ov -format UDZO "src-tauri/target/release/bundle/dmg/MockShare_${VER}_aarch64.dmg"
+          tar -czf "src-tauri/target/release/bundle/macos/MockShare_${VER}_aarch64.app.tar.gz" -C "src-tauri/target/release/bundle/macos" "MockShare.app"
 
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2

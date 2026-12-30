@@ -264,6 +264,22 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  updateHttpExample: (exampleId: string, data: { name: string }) =>
+    request<HttpExample>(`/api/http-examples/${exampleId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
   deleteHttpExample: (exampleId: string) =>
     request<{ deleted: boolean }>(`/api/http-examples/${exampleId}`, { method: 'DELETE' }),
+  getDefaultExportDir: () => request<{ dir: string }>('/api/export/default-dir'),
+  pickExportPath: (defaultName: string) =>
+    request<{ filePath: string | null; cancelled: boolean }>('/api/export/pick-path', {
+      method: 'POST',
+      body: JSON.stringify({ defaultName }),
+    }),
+  saveExportFile: (filePath: string, content: string) =>
+    request<{ saved: boolean; path: string }>('/api/export/save-file', {
+      method: 'POST',
+      body: JSON.stringify({ filePath, content }),
+    }),
 };

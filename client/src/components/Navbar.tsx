@@ -8,9 +8,11 @@ import {
   HelpCircle,
   Layers,
   Menu,
+  Moon,
   Send,
   Settings,
   Share2,
+  Sun,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -39,6 +41,8 @@ interface NavbarProps {
   onImportHttpPostman?: () => void;
   onExportHttpPostman?: () => void;
   onOpenShareLan?: () => void;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
   onOpenGuide: () => void;
   onOpenSettings: () => void;
   userSlot?: ReactNode;
@@ -63,6 +67,8 @@ export function Navbar({
   onImportHttpPostman,
   onExportHttpPostman,
   onOpenShareLan,
+  theme,
+  onToggleTheme,
   onOpenGuide,
   onOpenSettings,
   userSlot,
@@ -307,6 +313,20 @@ export function Navbar({
             ]}
           />
         </div>
+
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+          aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+        >
+          {theme === 'dark' ? (
+            <Sun className="h-4 w-4 text-[#FFE066]" />
+          ) : (
+            <Moon className="h-4 w-4 text-[#50514F]" />
+          )}
+        </Button>
 
         <Button
           variant="ghost"

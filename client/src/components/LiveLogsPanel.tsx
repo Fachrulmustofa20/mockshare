@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Activity, ArrowUpRight, Layers, Pause, Play, Send, Trash2 } from 'lucide-react';
 import type { RequestLog } from '../types';
 import { MethodBadge } from './MethodBadge';
 import { Button } from './ui/Button';
 import { JsonCodeViewer } from './ui/JsonCode';
+import { ResizeHandle } from './ui/ResizeHandle';
 
 function isPassthroughLog(log: RequestLog): boolean {
   const name = log.ruleName ?? '';
@@ -54,6 +55,8 @@ export function LiveLogsPanel({
   const [logs, setLogs] = useState<RequestLog[]>(initialLogs);
   const [selectedLog, setSelectedLog] = useState<RequestLog | null>(null);
   const [paused, setPaused] = useState(false);
+  const [listWidthPct, setListWidthPct] = useState(42);
+  const splitRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setLogs(initialLogs);
@@ -132,9 +135,12 @@ export function LiveLogsPanel({
           </p>
         </div>
       ) : (
-        <div className="grid flex-1 grid-cols-1 overflow-hidden lg:grid-cols-12">
+        <div ref={splitRef} className="flex flex-1 flex-col overflow-hidden lg:flex-row">
           {/* Log List */}
-          <div className="overflow-y-auto border-b border-[#EFECE6] lg:col-span-5 lg:border-b-0 lg:border-r">
+          <div
+            style={{ '--logs-list-width': `${listWidthPct}%` } as React.CSSProperties}
+            className="max-h-64 shrink-0 overflow-y-auto border-b border-[#EFECE6] lg:max-h-none lg:w-[var(--logs-list-width)] lg:border-b-0"
+          >
             {logs.map((log) => {
               const active = selectedLog?.id === log.id;
               const passthrough = isPassthroughLog(log);
@@ -190,7 +196,14 @@ export function LiveLogsPanel({
           </div>
 
           {/* Log Details */}
-          <div className="overflow-y-auto bg-[#FCFBF9] p-6 lg:col-span-7">
+          <ResizeHandle
+            containerRef={splitRef}
+            minPct={24}
+            maxPct={68}
+            breakpoint="lg"
+            onResize={setListWidthPct}
+          />
+          <div className="min-w-0 flex-1 overflow-y-auto bg-[#FCFBF9] p-6">
             {selectedLog ? (
               <div className="space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE6] pb-3.5">

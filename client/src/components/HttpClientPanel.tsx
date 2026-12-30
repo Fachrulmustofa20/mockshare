@@ -36,6 +36,7 @@ import { HttpRequestsSidebar } from './HttpRequestsSidebar';
 import { MethodBadge } from './MethodBadge';
 import { SaveMockExampleModal } from './SaveMockExampleModal';
 import { Button } from './ui/Button';
+import { ModalDialog } from './ui/Dialog';
 import { Dropdown } from './ui/Dropdown';
 import { EnvInput } from './ui/EnvInput';
 import { Input } from './ui/Input';
@@ -102,14 +103,14 @@ function getTempCacheKey(projectId: string, requestId: string): string {
 function emptyDraft(): Omit<SavedHttpRequest, 'id' | 'projectId' | 'createdAt' | 'updatedAt'> {
   return {
     folder: '',
-    name: 'New HTTP Request',
+    name: '',
     method: 'GET',
-    url: 'https://jsonplaceholder.typicode.com/todos/1',
+    url: '',
     params: [],
-    headers: [{ key: 'Content-Type', value: 'application/json', enabled: true }],
+    headers: [],
     auth: { type: 'none', token: '', username: '', password: '' },
     bodyType: 'none',
-    body: '{\n  "example": true\n}',
+    body: '',
     preRequestScript: '',
     testScript: '',
   };
@@ -145,19 +146,29 @@ export function HttpClientPanel({
   const [environments, setEnvironments] = useState<Environment[]>([]);
   const [openTabs, setOpenTabs] = useState<HttpOpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>('');
+  const [tabContextMenu, setTabContextMenu] = useState<{
+    tabId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const tabContextMenuRef = useRef<HTMLDivElement>(null);
+  const [pendingClosePrompt, setPendingClosePrompt] = useState<
+    | { kind: 'single'; tabId: string; tabName: string }
+    | { kind: 'all'; dirtyCount: number }
+    | null
+  >(null);
+  const [savingBeforeClose, setSavingBeforeClose] = useState(false);
   const [activeRequestId, setActiveRequestId] = useState<string>('');
 
   const [folder, setFolder] = useState('');
-  const [name, setName] = useState('New HTTP Request');
+  const [name, setName] = useState('');
   const [method, setMethod] = useState('GET');
-  const [url, setUrl] = useState('https://jsonplaceholder.typicode.com/todos/1');
+  const [url, setUrl] = useState('');
   const [params, setParams] = useState<KeyValueItem[]>([]);
-  const [headers, setHeaders] = useState<KeyValueItem[]>([
-    { key: 'Content-Type', value: 'application/json', enabled: true },
-  ]);
+  const [headers, setHeaders] = useState<KeyValueItem[]>([]);
   const [auth, setAuth] = useState<HttpAuthConfig>({ type: 'none' });
   const [bodyType, setBodyType] = useState<HttpBodyType>('none');
-  const [body, setBody] = useState('{\n  "example": true\n}');
+  const [body, setBody] = useState('');
   const [preRequestScript, setPreRequestScript] = useState('');
   const [testScript, setTestScript] = useState('');
 
@@ -330,6 +341,128 @@ export function HttpClientPanel({
     }
   };
 
+  useEffect(() => {
+    if (!tabContextMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (tabContextMenuRef.current?.contains(e.target as Node)) return;
+      setTabContextMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTabContextMenu(null);
+    };
+    const onScroll = () => setTabContextMenu(null);
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [tabContextMenu]);
+
+  const forceCloseAllTabs = () => {
+    setOpenTabs([]);
+    setActiveTabId('');
+    setActiveRequestId('');
+    setSelectedExampleId('');
+    setResponse(null);
+  };
+
+  const normalizeKv = (items: KeyValueItem[]) =>
+    items
+      .filter((i) => i.key.trim())
+      .map((i) => ({ key: i.key.trim(), value: i.value, enabled: Boolean(i.enabled) }));
+
+  const isTabDirty = (tab: HttpOpenTab): boolean => {
+    if (tab.selectedExampleId) return false;
+    if (!tab.requestId) {
+      const d = emptyDraft();
+      return (
+        tab.folder !== '' ||
+        tab.name !== d.name ||
+        tab.method !== d.method ||
+        tab.url !== d.url ||
+        JSON.stringify(normalizeKv(tab.params)) !== JSON.stringify(normalizeKv(d.params)) ||
+        JSON.stringify(normalizeKv(tab.headers)) !== JSON.stringify(normalizeKv(d.headers)) ||
+        JSON.stringify(tab.auth) !== JSON.stringify(d.auth) ||
+        tab.bodyType !== d.bodyType ||
+        tab.body !== d.body ||
+        tab.preRequestScript !== d.preRequestScript ||
+        tab.testScript !== d.testScript
+      );
+    }
+    const saved = savedRequests.find((r) => r.id === tab.requestId);
+    if (!saved) return false;
+    return (
+      (tab.folder || '') !== (saved.folder || '') ||
+      tab.name !== saved.name ||
+      tab.method !== (saved.method || 'GET') ||
+      tab.url !== (saved.url || '') ||
+      JSON.stringify(normalizeKv(tab.params)) !== JSON.stringify(normalizeKv(saved.params ?? [])) ||
+      JSON.stringify(normalizeKv(tab.headers)) !== JSON.stringify(normalizeKv(saved.headers ?? [])) ||
+      JSON.stringify(tab.auth) !== JSON.stringify(saved.auth ?? { type: 'none' }) ||
+      tab.bodyType !== ((saved.bodyType as HttpBodyType) || 'none') ||
+      tab.body !== (saved.body || '') ||
+      tab.preRequestScript !== (saved.preRequestScript || '') ||
+      tab.testScript !== (saved.testScript || '')
+    );
+  };
+
+  const saveTabToBackend = async (tab: HttpOpenTab) => {
+    if (!projectId || tab.selectedExampleId) return;
+    const payload = {
+      folder: tab.folder,
+      name: tab.name.trim() || `${tab.method} ${extractPathFromRawUrl(tab.url)}`,
+      method: tab.method,
+      url: tab.url,
+      params: tab.params.filter((p) => p.key.trim()),
+      headers: tab.headers.filter((h) => h.key.trim()),
+      auth: tab.auth,
+      bodyType: tab.bodyType,
+      body: tab.body,
+      preRequestScript: tab.preRequestScript,
+      testScript: tab.testScript,
+    };
+    if (tab.requestId) {
+      const updated = await api.updateHttpRequest(tab.requestId, payload);
+      setSavedRequests((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    } else {
+      const created = await api.createHttpRequest(projectId, payload);
+      setSavedRequests((prev) => [...prev, created]);
+    }
+  };
+
+  const requestCloseTab = (tabId: string) => {
+    const synced = snapshotCurrentActiveTab(openTabs);
+    const target = synced.find((t) => t.tabId === tabId);
+    if (!target) return;
+    if (!isTabDirty(target)) {
+      closeTab(tabId);
+      return;
+    }
+    setOpenTabs(synced);
+    setPendingClosePrompt({
+      kind: 'single',
+      tabId,
+      tabName: target.name || 'New HTTP Request',
+    });
+  };
+
+  const requestCloseAllTabs = () => {
+    const synced = snapshotCurrentActiveTab(openTabs);
+    const dirtyTabs = synced.filter(isTabDirty);
+    if (dirtyTabs.length === 0) {
+      forceCloseAllTabs();
+      return;
+    }
+    setOpenTabs(synced);
+    setPendingClosePrompt({
+      kind: 'all',
+      dirtyCount: dirtyTabs.length,
+    });
+  };
+
   const loadWorkspace = async () => {
     if (!projectId) return;
     const [reqs, folderList, envs, exs] = await Promise.all([
@@ -373,8 +506,9 @@ export function HttpClientPanel({
     const synced = snapshotCurrentActiveTab(openTabs);
     const existing = synced.find((t) => t.tabId === `req:${req.id}` || (t.requestId === req.id && !t.selectedExampleId));
     if (existing) {
-      setOpenTabs(synced);
-      applyTabToState(existing);
+      const cleaned = existing.selectedExampleId ? { ...existing, selectedExampleId: '' } : existing;
+      setOpenTabs(synced.map((t) => (t.tabId === existing.tabId ? cleaned : t)));
+      applyTabToState(cleaned);
       return;
     }
     const newTab = buildTabFromRequest(req);
@@ -768,7 +902,64 @@ export function HttpClientPanel({
         }}
         onOpenEnvModal={() => setEnvModalOpen(true)}
         onSelectRequest={loadRequestIntoEditor}
+        onCreateExampleFromRequest={async (req) => {
+          const useLive = activeRequestId === req.id && !selectedExampleId && response?.ok;
+          const baseStatus = useLive && response ? response.status : 200;
+          const baseStatusText = useLive && response ? response.statusText : 'OK';
+          const baseName = `${baseStatus} ${baseStatusText || 'Response'}`.trim();
+          const existingCount = examples.filter(
+            (ex) =>
+              ex.httpRequestId === req.id &&
+              (ex.name === baseName || ex.name.startsWith(`${baseName} (`))
+          ).length;
+          const exampleName =
+            existingCount > 0 ? `${baseName} (${existingCount + 1})` : baseName;
+          const reqHeadersMap: Record<string, string> = {};
+          for (const h of req.headers ?? []) {
+            if (h.enabled && h.key.trim()) {
+              reqHeadersMap[h.key.trim()] = interpolateVariables(h.value, envVarsMap);
+            }
+          }
+          const created = await api.createHttpExample(req.id, {
+            name: exampleName,
+            method: req.method,
+            url: interpolateVariables(req.url, envVarsMap),
+            requestHeaders: reqHeadersMap,
+            requestBody:
+              req.bodyType === 'none' ? '' : interpolateVariables(req.body || '', envVarsMap),
+            statusCode: baseStatus,
+            statusText: baseStatusText,
+            responseHeaders:
+              useLive && response ? response.headers : { 'Content-Type': 'application/json' },
+            responseBody:
+              useLive && response ? response.body : JSON.stringify({ ok: true }, null, 2),
+          });
+          setExamples((prev) => [...prev, created]);
+          openExampleInTab(created);
+          setSavedMockToast(`Created example: ${created.name}`);
+          setTimeout(() => setSavedMockToast(null), 3500);
+        }}
+        onRenameRequest={async (req, newName) => {
+          const updated = await api.updateHttpRequest(req.id, { name: newName });
+          setSavedRequests((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+          if (activeRequestId === req.id && !selectedExampleId) setName(updated.name);
+          setOpenTabs((prev) =>
+            prev.map((t) =>
+              t.requestId === req.id && !t.selectedExampleId ? { ...t, name: updated.name } : t
+            )
+          );
+        }}
         onSelectExample={openExampleInTab}
+        onRenameExample={async (ex, newName) => {
+          const updated = await api.updateHttpExample(ex.id, { name: newName });
+          setExamples((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+          const parentReq = savedRequests.find((r) => r.id === ex.httpRequestId);
+          const tabLabel = parentReq ? `${parentReq.name} · ${updated.name}` : updated.name;
+          if (selectedExampleId === ex.id) setName(tabLabel);
+          setOpenTabs((prev) =>
+            prev.map((t) => (t.tabId === `example:${ex.id}` ? { ...t, name: tabLabel } : t))
+          );
+        }}
         onDeleteExample={async (ex) => {
           await api.deleteHttpExample(ex.id);
           setExamples((prev) => prev.filter((item) => item.id !== ex.id));
@@ -797,6 +988,9 @@ export function HttpClientPanel({
           if (!req || req.folder === targetFolder) return;
           await api.updateHttpRequest(requestId, { folder: targetFolder });
           if (activeRequestId === requestId) setFolder(targetFolder);
+          setOpenTabs((prev) =>
+            prev.map((t) => (t.requestId === requestId ? { ...t, folder: targetFolder } : t))
+          );
           await loadWorkspace();
         }}
         onReorderRequests={async (items) => {
@@ -814,7 +1008,14 @@ export function HttpClientPanel({
         }}
         onRenameFolder={async (oldName, newName) => {
           await api.renameHttpFolder(projectId, oldName, newName);
-          if (folder === oldName) setFolder(newName);
+          const remapFolder = (f: string) =>
+            f === oldName
+              ? newName
+              : f.startsWith(`${oldName}/`)
+                ? `${newName}${f.slice(oldName.length)}`
+                : f;
+          setFolder((prev) => remapFolder(prev));
+          setOpenTabs((prev) => prev.map((t) => ({ ...t, folder: remapFolder(t.folder) })));
           await loadWorkspace();
         }}
         onDeleteFolder={async (folderName) => {
@@ -846,10 +1047,21 @@ export function HttpClientPanel({
               <div
                 key={tab.tabId}
                 onClick={() => switchToTab(tab.tabId)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const x = Math.min(e.clientX, window.innerWidth - 180);
+                  const y = Math.min(e.clientY, window.innerHeight - 110);
+                  setTabContextMenu({
+                    tabId: tab.tabId,
+                    x: Math.max(8, x),
+                    y: Math.max(8, y),
+                  });
+                }}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
                     e.preventDefault();
-                    closeTab(tab.tabId);
+                    requestCloseTab(tab.tabId);
                   }
                 }}
                 className={`group flex max-w-[200px] shrink-0 cursor-pointer items-center gap-1.5 rounded-t-lg border border-b-0 px-2.5 py-1.5 text-xs transition ${
@@ -865,7 +1077,7 @@ export function HttpClientPanel({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    closeTab(tab.tabId);
+                    requestCloseTab(tab.tabId);
                   }}
                   aria-label={`Close ${tabName}`}
                   title="Close tab"
@@ -1424,7 +1636,6 @@ export function HttpClientPanel({
                               responseBody: response.body,
                             });
                             setExamples((prev) => [...prev, created]);
-                            setSelectedExampleId(created.id);
                             setSavedMockToast(`Saved example: ${created.name}`);
                             setTimeout(() => setSavedMockToast(null), 3500);
                           } finally {
@@ -1787,6 +1998,127 @@ export function HttpClientPanel({
         />
       )}
       <LoadingOverlay visible={savingReq} label="Saving HTTP request..." />
+
+      {tabContextMenu && (
+        <div
+          ref={tabContextMenuRef}
+          role="menu"
+          style={{ left: tabContextMenu.x, top: tabContextMenu.y }}
+          className="fixed z-[9999] min-w-[165px] rounded-xl border border-[#E7E5E0] bg-white p-1.5 shadow-[0_12px_32px_rgba(80,81,79,0.16)]"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const { tabId } = tabContextMenu;
+              setTabContextMenu(null);
+              requestCloseTab(tabId);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[#50514F] transition hover:bg-[#F5F5F4]"
+          >
+            <X className="h-3.5 w-3.5 text-[#50514F]/75" />
+            Delete
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setTabContextMenu(null);
+              requestCloseAllTabs();
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[#C43C39] transition hover:bg-[#F25F5C]/10"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Delete All Tabs
+          </button>
+        </div>
+      )}
+
+      <ModalDialog
+        open={Boolean(pendingClosePrompt)}
+        onClose={() => {
+          if (!savingBeforeClose) setPendingClosePrompt(null);
+        }}
+        title="Unsaved Changes"
+        maxWidthClass="max-w-sm"
+      >
+        <div className="space-y-4 p-6">
+          <p className="text-xs leading-relaxed text-[#50514F]/85">
+            {pendingClosePrompt?.kind === 'single' ? (
+              <>
+                Tab <strong>&ldquo;{pendingClosePrompt.tabName}&rdquo;</strong> has unsaved
+                changes. Do you want to save them before closing?
+              </>
+            ) : pendingClosePrompt?.kind === 'all' ? (
+              <>
+                You have <strong>{pendingClosePrompt.dirtyCount}</strong> tab(s) with unsaved
+                changes. Do you want to save them before closing all tabs?
+              </>
+            ) : null}
+          </p>
+          <div className="flex flex-wrap justify-end gap-2 border-t border-[#EFECE6] pt-4">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={savingBeforeClose}
+              onClick={() => setPendingClosePrompt(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              disabled={savingBeforeClose}
+              onClick={() => {
+                const prompt = pendingClosePrompt;
+                setPendingClosePrompt(null);
+                if (!prompt) return;
+                if (prompt.kind === 'single') {
+                  closeTab(prompt.tabId);
+                } else {
+                  forceCloseAllTabs();
+                }
+              }}
+            >
+              Don&apos;t Save
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={savingBeforeClose}
+              onClick={async () => {
+                const prompt = pendingClosePrompt;
+                if (!prompt) return;
+                setSavingBeforeClose(true);
+                try {
+                  const synced = snapshotCurrentActiveTab(openTabs);
+                  if (prompt.kind === 'single') {
+                    const target = synced.find((t) => t.tabId === prompt.tabId);
+                    if (target) await saveTabToBackend(target);
+                    setPendingClosePrompt(null);
+                    closeTab(prompt.tabId);
+                  } else {
+                    for (const tab of synced) {
+                      if (isTabDirty(tab)) {
+                        await saveTabToBackend(tab);
+                      }
+                    }
+                    setPendingClosePrompt(null);
+                    forceCloseAllTabs();
+                  }
+                } finally {
+                  setSavingBeforeClose(false);
+                }
+              }}
+            >
+              {savingBeforeClose ? 'Saving...' : 'Save & Close'}
+            </Button>
+          </div>
+        </div>
+      </ModalDialog>
     </div>
   );
 }

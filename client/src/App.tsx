@@ -4,6 +4,7 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { EndpointHeader } from './components/EndpointHeader';
 import { EndpointModal } from './components/EndpointModal';
 import { EndpointsSidebar } from './components/EndpointsSidebar';
+import { ExportJsonModal } from './components/ExportJsonModal';
 import { HttpClientPanel } from './components/HttpClientPanel';
 import { ImportPostmanModal } from './components/ImportPostmanModal';
 import { LiveLogsPanel } from './components/LiveLogsPanel';
@@ -20,7 +21,6 @@ import { LoadingOverlay } from './components/ui/LoadingOverlay';
 import { ResizeHandle } from './components/ui/ResizeHandle';
 import type { Endpoint, HttpMethod, Project, RequestLog, ResponseRule } from './types';
 import {
-  downloadJsonFile,
   exportHttpRequestsToPostman,
   exportMockEndpointsToPostman,
 } from './utils/postman';
@@ -44,6 +44,9 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
 
   const [workspaceMode, setWorkspaceMode] = useState<'mock' | 'http'>('mock');
   const [mainTab, setMainTab] = useState<'endpoints' | 'logs'>('endpoints');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    localStorage.getItem('mockshare_theme') === 'dark' ? 'dark' : 'light'
+  );
   const [endpointsWidthPct, setEndpointsWidthPct] = useState(24);
   const [rulesWidthPct, setRulesWidthPct] = useState(34);
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -63,6 +66,10 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
   const [tryItOpen, setTryItOpen] = useState(false);
   const [importPostmanOpen, setImportPostmanOpen] = useState(false);
   const [httpImportOpen, setHttpImportOpen] = useState(false);
+  const [exportJsonState, setExportJsonState] = useState<{
+    filename: string;
+    data: unknown;
+  } | null>(null);
   const [httpRefreshKey, setHttpRefreshKey] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shareLanOpen, setShareLanOpen] = useState(false);
@@ -72,6 +79,11 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
   const pendingDraftRef = useRef<{ ruleId: string; patch: Partial<ResponseRule> } | null>(null);
 
   const guideStorageKey = `mockshare_guide_seen_${userId || 'local'}`;
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    localStorage.setItem('mockshare_theme', theme);
+  }, [theme]);
 
   const startTour = () => {
     setMainTab('endpoints');
@@ -398,9 +410,14 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
             projectId: activeProject.id,
             requests: list,
           });
-          downloadJsonFile(`${activeProject.slug}-http-client.postman_collection.json`, collection);
+          setExportJsonState({
+            filename: `${activeProject.slug}-http-client.postman_collection.json`,
+            data: collection,
+          });
         }}
         onOpenShareLan={() => setShareLanOpen(true)}
+        theme={theme}
+        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onOpenGuide={startTour}
         onOpenSettings={() => setSettingsOpen(true)}
         userSlot={userSlot}
@@ -532,10 +549,10 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
                   endpoints,
                   rulesByEndpoint,
                 });
-                downloadJsonFile(
-                  `${activeProject.slug}-mockshare.postman_collection.json`,
-                  collection
-                );
+                setExportJsonState({
+                  filename: `${activeProject.slug}-mockshare.postman_collection.json`,
+                  data: collection,
+                });
               }}
               onEdit={(ep) => {
                 setEditingEndpoint(ep);
@@ -829,6 +846,13 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
           setHttpRefreshKey((k) => k + 1);
         }}
       />
+      <ExportJsonModal
+        open={Boolean(exportJsonState)}
+        defaultFilename={exportJsonState?.filename ?? 'export.json'}
+        data={exportJsonState?.data ?? {}}
+        onClose={() => setExportJsonState(null)}
+      />
+
       <LoadingOverlay visible={autoSaving} label="Saving rule..." />
     </div>
   );

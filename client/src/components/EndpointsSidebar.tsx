@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { Endpoint } from '../types';
+import { useSidebarPointerDnd } from '../hooks/useSidebarPointerDnd';
 import { buildFolderTree, normalizeFolderPath, type FolderTreeNode } from '../utils/folderTree';
 import { ConfirmModal } from './ConfirmModal';
 import { EndpointListItem } from './EndpointListItem';
@@ -58,13 +59,6 @@ export function EndpointsSidebar({
 }: EndpointsSidebarProps) {
   const [query, setQuery] = useState('');
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
-  const [draggingEndpointId, setDraggingEndpointId] = useState<string | null>(null);
-  const [draggingFolder, setDraggingFolder] = useState<string | null>(null);
-  const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<{
-    id: string;
-    position: 'before' | 'after';
-  } | null>(null);
   const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
   const [newFolderInput, setNewFolderInput] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -96,35 +90,56 @@ export function EndpointsSidebar({
 
   const isSearching = query.trim().length > 0;
 
-  const handleDropOnEndpoint = (
-    e: React.DragEvent<HTMLDivElement>,
-    targetEp: Endpoint,
-    position: 'before' | 'after'
-  ) => {
-    const sourceId = e.dataTransfer.getData('text/plain') || draggingEndpointId;
-    setDropTarget(null);
-    setDragOverFolder(null);
-    setDraggingEndpointId(null);
+  const {
+    draggingItemId: draggingEndpointId,
+    draggingFolder,
+    dragOverFolder,
+    dropTarget,
+    dragGhost,
+    justDraggedRef,
+    startDrag,
+  } = useSidebarPointerDnd(({ kind, idOrPath, targetFolder, dropTarget: dt }) => {
+    if (kind === 'folder') {
+      if (targetFolder === '__ROOT__') {
+        if (idOrPath.includes('/')) {
+          const leafName = idOrPath.split('/').pop() || idOrPath;
+          void onRenameFolder(idOrPath, leafName);
+        }
+      } else if (
+        targetFolder &&
+        targetFolder !== idOrPath &&
+        !targetFolder.startsWith(`${idOrPath}/`)
+      ) {
+        const leafName = idOrPath.split('/').pop() || idOrPath;
+        const nextPath = `${targetFolder}/${leafName}`;
+        if (nextPath !== idOrPath) {
+          void onRenameFolder(idOrPath, nextPath);
+        }
+      }
+      return;
+    }
 
-    if (!sourceId || sourceId === targetEp.id) return;
-    const sourceEp = endpoints.find((ep) => ep.id === sourceId);
-    if (!sourceEp) return;
+    if (dt) {
+      const sourceEp = endpoints.find((ep) => ep.id === idOrPath);
+      const targetEp = endpoints.find((ep) => ep.id === dt.id);
+      if (!sourceEp || !targetEp || sourceEp.id === targetEp.id) return;
+      const remaining = endpoints.filter((ep) => ep.id !== idOrPath);
+      const targetIdx = remaining.findIndex((ep) => ep.id === targetEp.id);
+      if (targetIdx < 0) return;
+      const insertIdx = dt.position === 'before' ? targetIdx : targetIdx + 1;
+      remaining.splice(insertIdx, 0, { ...sourceEp, folder: targetEp.folder });
+      void onReorderEndpoints(
+        remaining.map((ep, idx) => ({ id: ep.id, folder: ep.folder, position: idx }))
+      );
+      return;
+    }
 
-    const remaining = endpoints.filter((ep) => ep.id !== sourceId);
-    const targetIdx = remaining.findIndex((ep) => ep.id === targetEp.id);
-    if (targetIdx < 0) return;
-
-    const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
-    const updatedSource: Endpoint = { ...sourceEp, folder: targetEp.folder };
-    remaining.splice(insertIdx, 0, updatedSource);
-
-    const payload = remaining.map((ep, idx) => ({
-      id: ep.id,
-      folder: ep.folder,
-      position: idx,
-    }));
-    onReorderEndpoints(payload);
-  };
+    if (targetFolder === '__ROOT__') {
+      onMoveToFolder(idOrPath, '');
+    } else if (targetFolder) {
+      onMoveToFolder(idOrPath, targetFolder);
+    }
+  });
 
   return (
     <aside
@@ -222,72 +237,34 @@ export function EndpointsSidebar({
                 return (
                   <div
                     key={node.fullPath}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (dragOverFolder !== node.fullPath) {
-                        setDragOverFolder(node.fullPath);
-                      }
-                    }}
-                    onDragLeave={(e) => {
-                      e.stopPropagation();
-                      if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                        setDragOverFolder((prev) => (prev === node.fullPath ? null : prev));
-                      }
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      const draggedFolder =
-                        e.dataTransfer.getData('application/x-mockshare-folder') || draggingFolder;
-                      const epId = e.dataTransfer.getData('text/plain') || draggingEndpointId;
-                      setDragOverFolder(null);
-                      setDraggingFolder(null);
-                      setDraggingEndpointId(null);
-                      setDropTarget(null);
-                      if (draggedFolder) {
-                        if (
-                          draggedFolder !== node.fullPath &&
-                          !node.fullPath.startsWith(`${draggedFolder}/`)
-                        ) {
-                          const leafName = draggedFolder.split('/').pop() || draggedFolder;
-                          const nextPath = `${node.fullPath}/${leafName}`;
-                          if (nextPath !== draggedFolder) {
-                            void onRenameFolder(draggedFolder, nextPath);
-                          }
-                        }
-                        return;
-                      }
-                      if (epId) {
-                        onMoveToFolder(epId, node.fullPath);
-                      }
-                    }}
+                    data-drop-folder={node.fullPath}
                     className={`transition ${
                       isDropTarget ? 'bg-[#247BA0]/8 ring-1 ring-inset ring-[#247BA0]/45' : ''
                     } ${draggingFolder === node.fullPath ? 'opacity-50' : ''}`}
                   >
                     <div
-                      draggable
-                      onDragStart={(e) => {
-                        e.stopPropagation();
-                        e.dataTransfer.setData('application/x-mockshare-folder', node.fullPath);
-                        e.dataTransfer.effectAllowed = 'move';
-                        setDraggingFolder(node.fullPath);
-                      }}
-                      onDragEnd={() => {
-                        setDraggingFolder(null);
-                        setDragOverFolder(null);
-                        setDropTarget(null);
-                      }}
+                      data-drop-folder-header={node.fullPath}
+                      onPointerDown={(e) =>
+                        startDrag(e, { kind: 'folder', idOrPath: node.fullPath, label: node.name })
+                      }
                       style={{ paddingLeft: `${12 + depth * 14}px` }}
-                      className={`group flex cursor-grab items-center justify-between border-b border-[#EFECE6] pr-3 py-1.5 transition active:cursor-grabbing ${
+                      className={`group flex cursor-grab select-none items-center justify-between border-b border-[#EFECE6] pr-3 py-1.5 transition active:cursor-grabbing ${
                         isDropTarget ? 'bg-[#247BA0]/15' : 'bg-[#F1F0EC]/80'
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => toggleFolder(node.fullPath)}
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => {
+                          if (justDraggedRef.current) return;
+                          toggleFolder(node.fullPath);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            toggleFolder(node.fullPath);
+                          }
+                        }}
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-semibold text-[#50514F]/85 hover:text-[#50514F]"
                       >
                         {isCollapsed ? (
@@ -304,7 +281,7 @@ export function EndpointsSidebar({
                         <span className="ml-1 rounded bg-white/80 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-[#50514F]/65">
                           {node.totalCount}
                         </span>
-                      </button>
+                      </div>
 
                       <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100">
                         <Button
@@ -377,25 +354,20 @@ export function EndpointsSidebar({
                                   ? dropTarget.position
                                   : null
                               }
-                              onSelect={() => onSelect(ep.id)}
+                              isDragging={draggingEndpointId === ep.id}
+                              onSelect={() => {
+                                if (justDraggedRef.current) return;
+                                onSelect(ep.id);
+                              }}
                               onEdit={() => onEdit(ep)}
                               onDelete={() => onDelete(ep)}
-                              onDragStart={(id) => setDraggingEndpointId(id)}
-                              onDragEnd={() => {
-                                setDraggingEndpointId(null);
-                                setDragOverFolder(null);
-                                setDropTarget(null);
-                              }}
-                              onDragOverItem={(_, pos) => {
-                                if (draggingFolder) return;
-                                setDragOverFolder(null);
-                                setDropTarget((prev) =>
-                                  prev?.id === ep.id && prev.position === pos
-                                    ? prev
-                                    : { id: ep.id, position: pos }
-                                );
-                              }}
-                              onDropOnItem={(e, pos) => handleDropOnEndpoint(e, ep, pos)}
+                              onPointerDown={(e) =>
+                                startDrag(e, {
+                                  kind: 'item',
+                                  idOrPath: ep.id,
+                                  label: ep.name || ep.path,
+                                })
+                              }
                             />
                           ))}
                         </div>
@@ -410,40 +382,9 @@ export function EndpointsSidebar({
 
             {/* Root endpoints (outside any folder) + drop target to move out of a folder */}
             <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-                if (dragOverFolder !== '') {
-                  setDragOverFolder('');
-                }
-              }}
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                  setDragOverFolder((prev) => (prev === '' ? null : prev));
-                }
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                const draggedFolder =
-                  e.dataTransfer.getData('application/x-mockshare-folder') || draggingFolder;
-                const epId = e.dataTransfer.getData('text/plain') || draggingEndpointId;
-                setDragOverFolder(null);
-                setDraggingFolder(null);
-                setDraggingEndpointId(null);
-                setDropTarget(null);
-                if (draggedFolder) {
-                  if (draggedFolder.includes('/')) {
-                    const leafName = draggedFolder.split('/').pop() || draggedFolder;
-                    void onRenameFolder(draggedFolder, leafName);
-                  }
-                  return;
-                }
-                if (epId) {
-                  onMoveToFolder(epId, '');
-                }
-              }}
+              data-drop-root="true"
               className={`min-h-[48px] flex-1 transition ${
-                dragOverFolder === '' ? 'bg-[#247BA0]/8 ring-1 ring-inset ring-[#247BA0]/45' : ''
+                dragOverFolder === '__ROOT__' ? 'bg-[#247BA0]/8 ring-1 ring-inset ring-[#247BA0]/45' : ''
               }`}
             >
               {rootEndpoints.map((ep) => (
@@ -457,24 +398,20 @@ export function EndpointsSidebar({
                       ? dropTarget.position
                       : null
                   }
-                  onSelect={() => onSelect(ep.id)}
+                  isDragging={draggingEndpointId === ep.id}
+                  onSelect={() => {
+                    if (justDraggedRef.current) return;
+                    onSelect(ep.id);
+                  }}
                   onEdit={() => onEdit(ep)}
                   onDelete={() => onDelete(ep)}
-                  onDragStart={(id) => setDraggingEndpointId(id)}
-                  onDragEnd={() => {
-                    setDraggingEndpointId(null);
-                    setDragOverFolder(null);
-                    setDropTarget(null);
-                  }}
-                  onDragOverItem={(_, pos) => {
-                    setDragOverFolder(null);
-                    setDropTarget((prev) =>
-                      prev?.id === ep.id && prev.position === pos
-                        ? prev
-                        : { id: ep.id, position: pos }
-                    );
-                  }}
-                  onDropOnItem={(e, pos) => handleDropOnEndpoint(e, ep, pos)}
+                  onPointerDown={(e) =>
+                    startDrag(e, {
+                      kind: 'item',
+                      idOrPath: ep.id,
+                      label: ep.name || ep.path,
+                    })
+                  }
                 />
               ))}
             </div>
@@ -614,6 +551,14 @@ export function EndpointsSidebar({
           await onDeleteFolder(deletingFolder.name);
         }}
       />
+      {dragGhost && (
+        <div
+          style={{ left: dragGhost.x + 12, top: dragGhost.y + 12 }}
+          className="pointer-events-none fixed z-[9999] max-w-[200px] truncate rounded-lg border border-[#247BA0]/35 bg-white px-2.5 py-1 text-xs font-medium text-[#247BA0] shadow-lg"
+        >
+          {dragGhost.label}
+        </div>
+      )}
     </aside>
   );
 }

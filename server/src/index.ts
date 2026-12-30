@@ -3,6 +3,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -606,6 +607,11 @@ app.patch('/api/projects/:projectId/folders/rename', async (c) => {
   db.prepare(
     'UPDATE OR IGNORE folders SET name = ? || substr(name, ?) WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)'
   ).run(newName, oldLen + 1, projectId, oldName, prefixLen, oldPrefix);
+  if (!newName.startsWith(oldPrefix)) {
+    db.prepare(
+      'DELETE FROM folders WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)'
+    ).run(projectId, oldName, prefixLen, oldPrefix);
+  }
   db.prepare(
     'UPDATE endpoints SET folder = ? || substr(folder, ?) WHERE project_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)'
   ).run(newName, oldLen + 1, projectId, oldName, prefixLen, oldPrefix);
@@ -1373,6 +1379,29 @@ app.post('/api/http-requests/:requestId/examples', async (c) => {
   return c.json(mapHttpExample(created), 201);
 });
 
+app.patch('/api/http-examples/:exampleId', async (c) => {
+  const userId = c.get('userId');
+  const exampleId = c.req.param('exampleId');
+  const body = await c.req.json().catch(() => null);
+  const name = typeof body?.name === 'string' ? body.name.trim() : '';
+  if (!name) {
+    return c.json({ error: 'name is required' }, 400);
+  }
+  const info = db
+    .prepare(
+      'UPDATE http_examples SET name = ? WHERE id = ? AND project_id IN (SELECT id FROM projects WHERE owner_id = ?)'
+    )
+    .run(name, exampleId, userId);
+  if (info.changes === 0) {
+    return c.json({ error: 'Example not found' }, 404);
+  }
+  const updated = db.prepare('SELECT * FROM http_examples WHERE id = ?').get(exampleId) as Record<
+    string,
+    unknown
+  >;
+  return c.json(mapHttpExample(updated));
+});
+
 app.delete('/api/http-examples/:exampleId', (c) => {
   const userId = c.get('userId');
   const exampleId = c.req.param('exampleId');
@@ -1385,6 +1414,81 @@ app.delete('/api/http-examples/:exampleId', (c) => {
     return c.json({ error: 'Example not found' }, 404);
   }
   return c.json({ deleted: true });
+});
+
+function getDefaultExportDir(): string {
+  const downloads = path.join(os.homedir(), 'Downloads');
+  return fs.existsSync(downloads) ? downloads : os.homedir();
+}
+
+app.get('/api/export/default-dir', (c) => {
+  return c.json({ dir: getDefaultExportDir() });
+});
+
+app.post('/api/export/pick-path', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const rawName =
+    typeof body?.defaultName === 'string' && body.defaultName.trim()
+      ? body.defaultName.trim()
+      : 'collection.postman_collection.json';
+  const safeName = rawName.replace(/["\\]/g, '');
+
+  const runPicker = (): Promise<{ filePath: string | null; cancelled: boolean }> =>
+    new Promise((resolve) => {
+      if (process.platform === 'darwin') {
+        const script = `POSIX path of (choose file name with prompt "Save JSON Export" default name "${safeName}")`;
+        execFile('osascript', ['-e', script], (err, stdout) => {
+          if (err) {
+            resolve({ filePath: null, cancelled: true });
+            return;
+          }
+          const picked = stdout.trim();
+          resolve({ filePath: picked || null, cancelled: !picked });
+        });
+      } else if (process.platform === 'win32') {
+        const ps = `Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = 'JSON files (*.json)|*.json|All files (*.*)|*.*'; $d.FileName = '${safeName.replace(/'/g, "''")}'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }`;
+        execFile('powershell', ['-NoProfile', '-Command', ps], (err, stdout) => {
+          if (err) {
+            resolve({ filePath: null, cancelled: true });
+            return;
+          }
+          const picked = stdout.trim();
+          resolve({ filePath: picked || null, cancelled: !picked });
+        });
+      } else {
+        execFile(
+          'zenity',
+          ['--file-selection', '--save', '--confirm-overwrite', `--filename=${safeName}`],
+          (err, stdout) => {
+            if (err) {
+              resolve({ filePath: null, cancelled: true });
+              return;
+            }
+            const picked = stdout.trim();
+            resolve({ filePath: picked || null, cancelled: !picked });
+          }
+        );
+      }
+    });
+
+  const result = await runPicker();
+  return c.json(result);
+});
+
+app.post('/api/export/save-file', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const rawPath = typeof body?.filePath === 'string' ? body.filePath.trim() : '';
+  const content = typeof body?.content === 'string' ? body.content : '';
+  if (!rawPath) {
+    return c.json({ error: 'filePath is required' }, 400);
+  }
+  const expanded = rawPath.startsWith('~/')
+    ? path.join(os.homedir(), rawPath.slice(2))
+    : rawPath;
+  const resolved = path.resolve(expanded);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  fs.writeFileSync(resolved, content, 'utf-8');
+  return c.json({ saved: true, path: resolved });
 });
 
 app.put('/api/projects/:projectId/http-requests/reorder', async (c) => {
@@ -1467,6 +1571,11 @@ app.patch('/api/projects/:projectId/http-folders/rename', async (c) => {
   db.prepare(
     'UPDATE OR IGNORE http_folders SET name = ? || substr(name, ?) WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)'
   ).run(newName, oldLen + 1, projectId, oldName, prefixLen, oldPrefix);
+  if (!newName.startsWith(oldPrefix)) {
+    db.prepare(
+      'DELETE FROM http_folders WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)'
+    ).run(projectId, oldName, prefixLen, oldPrefix);
+  }
   db.prepare(
     'UPDATE http_requests SET folder = ? || substr(folder, ?) WHERE project_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)'
   ).run(newName, oldLen + 1, projectId, oldName, prefixLen, oldPrefix);

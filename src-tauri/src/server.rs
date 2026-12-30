@@ -180,8 +180,11 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/http-examples/{example_id}",
-            axum::routing::delete(delete_http_example),
+            patch(update_http_example).delete(delete_http_example),
         )
+        .route("/api/export/default-dir", get(get_default_export_dir))
+        .route("/api/export/pick-path", post(pick_export_path))
+        .route("/api/export/save-file", post(save_export_file))
         .route("/m/{slug}", any(handle_mock_root))
         .route("/m/{slug}/{*rest}", any(handle_mock_wildcard))
         .fallback(serve_static)
@@ -986,6 +989,12 @@ async fn rename_folder(
         "UPDATE OR IGNORE folders SET name = ? || substr(name, ?) WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)",
         params![new_name, old_len + 1, project_id, old_name, prefix_len, old_prefix],
     )?;
+    if !new_name.starts_with(&old_prefix) {
+        tx.execute(
+            "DELETE FROM folders WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)",
+            params![project_id, old_name, prefix_len, old_prefix],
+        )?;
+    }
     tx.execute(
         "UPDATE endpoints SET folder = ? || substr(folder, ?) WHERE project_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)",
         params![new_name, old_len + 1, project_id, old_name, prefix_len, old_prefix],
@@ -1885,6 +1894,36 @@ async fn create_http_example(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
+#[derive(Deserialize)]
+struct UpdateHttpExampleReq {
+    name: Option<String>,
+}
+
+async fn update_http_example(
+    State(state): State<AppState>,
+    Path(example_id): Path<String>,
+    Json(body): Json<UpdateHttpExampleReq>,
+) -> ApiResult<Json<Value>> {
+    let name = body.name.unwrap_or_default().trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::bad_request("name is required"));
+    }
+    let conn = lock_db(&state.db)?;
+    let changes = conn.execute(
+        "UPDATE http_examples SET name = ? WHERE id = ? AND project_id IN (SELECT id FROM projects WHERE owner_id = ?)",
+        params![name, example_id, LOCAL_USER_ID],
+    )?;
+    if changes == 0 {
+        return Err(AppError::not_found("Example not found"));
+    }
+    let updated = conn.query_row(
+        "SELECT * FROM http_examples WHERE id = ?",
+        params![example_id],
+        map_http_example,
+    )?;
+    Ok(Json(updated))
+}
+
 async fn delete_http_example(
     State(state): State<AppState>,
     Path(example_id): Path<String>,
@@ -1898,6 +1937,128 @@ async fn delete_http_example(
         return Err(AppError::not_found("Example not found"));
     }
     Ok(Json(json!({ "deleted": true })))
+}
+
+fn home_dir() -> std::path::PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+async fn get_default_export_dir() -> Json<Value> {
+    let home = home_dir();
+    let downloads = home.join("Downloads");
+    let dir = if downloads.exists() { downloads } else { home };
+    Json(json!({ "dir": dir.to_string_lossy().to_string() }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PickExportPathReq {
+    default_name: Option<String>,
+}
+
+async fn pick_export_path(Json(body): Json<PickExportPathReq>) -> Json<Value> {
+    let raw_name = body
+        .default_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("collection.postman_collection.json")
+        .replace('"', "")
+        .replace('\\', "");
+
+    let picked = tokio::task::spawn_blocking(move || -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let script = format!(
+                "POSIX path of (choose file name with prompt \"Save JSON Export\" default name \"{}\")",
+                raw_name
+            );
+            let out = std::process::Command::new("osascript")
+                .args(["-e", &script])
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return if s.is_empty() { None } else { Some(s) };
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let ps = format!(
+                "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = 'JSON files (*.json)|*.json|All files (*.*)|*.*'; $d.FileName = '{}'; if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.FileName }}",
+                raw_name.replace('\'', "''")
+            );
+            let out = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &ps])
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return if s.is_empty() { None } else { Some(s) };
+        }
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        {
+            let out = std::process::Command::new("zenity")
+                .args([
+                    "--file-selection",
+                    "--save",
+                    "--confirm-overwrite",
+                    &format!("--filename={raw_name}"),
+                ])
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if s.is_empty() { None } else { Some(s) }
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    Json(json!({
+        "filePath": picked,
+        "cancelled": picked.is_none(),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveExportFileReq {
+    file_path: Option<String>,
+    content: Option<String>,
+}
+
+async fn save_export_file(Json(body): Json<SaveExportFileReq>) -> ApiResult<Json<Value>> {
+    let raw_path = body.file_path.unwrap_or_default().trim().to_string();
+    if raw_path.is_empty() {
+        return Err(AppError::bad_request("filePath is required"));
+    }
+    let content = body.content.unwrap_or_default();
+    let expanded = if let Some(rest) = raw_path.strip_prefix("~/") {
+        home_dir().join(rest)
+    } else {
+        std::path::PathBuf::from(&raw_path)
+    };
+    if let Some(parent) = expanded.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AppError::internal(format!("Failed to create directory: {e}")))?;
+    }
+    std::fs::write(&expanded, content.as_bytes())
+        .map_err(|e| AppError::internal(format!("Failed to write file: {e}")))?;
+    let resolved = std::fs::canonicalize(&expanded).unwrap_or(expanded);
+    Ok(Json(json!({
+        "saved": true,
+        "path": resolved.to_string_lossy().to_string(),
+    })))
 }
 
 async fn reorder_http_requests(
@@ -2013,6 +2174,12 @@ async fn rename_http_folder(
         "UPDATE OR IGNORE http_folders SET name = ? || substr(name, ?) WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)",
         params![new_name, old_len + 1, project_id, old_name, prefix_len, old_prefix],
     )?;
+    if !new_name.starts_with(&old_prefix) {
+        tx.execute(
+            "DELETE FROM http_folders WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)",
+            params![project_id, old_name, prefix_len, old_prefix],
+        )?;
+    }
     tx.execute(
         "UPDATE http_requests SET folder = ? || substr(folder, ?) WHERE project_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)",
         params![new_name, old_len + 1, project_id, old_name, prefix_len, old_prefix],

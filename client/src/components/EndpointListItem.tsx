@@ -9,13 +9,11 @@ interface EndpointListItemProps {
   selected: boolean;
   shareableUrl: string;
   dropIndicator?: 'before' | 'after' | null;
+  isDragging?: boolean;
   onSelect: () => void;
   onEdit: () => void;
   onDelete: () => void;
-  onDragStart?: (endpointId: string) => void;
-  onDragEnd?: () => void;
-  onDragOverItem?: (e: React.DragEvent<HTMLDivElement>, position: 'before' | 'after') => void;
-  onDropOnItem?: (e: React.DragEvent<HTMLDivElement>, position: 'before' | 'after') => void;
+  onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
 }
 
 export function EndpointListItem({
@@ -23,16 +21,13 @@ export function EndpointListItem({
   selected,
   shareableUrl,
   dropIndicator = null,
+  isDragging = false,
   onSelect,
   onEdit,
   onDelete,
-  onDragStart,
-  onDragEnd,
-  onDragOverItem,
-  onDropOnItem,
+  onPointerDown,
 }: EndpointListItemProps) {
   const [copied, setCopied] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -45,33 +40,8 @@ export function EndpointListItem({
     <div
       role="button"
       tabIndex={0}
-      draggable
-      onDragStart={(e) => {
-        e.dataTransfer.setData('text/plain', endpoint.id);
-        e.dataTransfer.effectAllowed = 'move';
-        setIsDragging(true);
-        onDragStart?.(endpoint.id);
-      }}
-      onDragEnd={() => {
-        setIsDragging(false);
-        onDragEnd?.();
-      }}
-      onDragOver={(e) => {
-        if (!onDragOverItem) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const rect = e.currentTarget.getBoundingClientRect();
-        const pos = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-        onDragOverItem(e, pos);
-      }}
-      onDrop={(e) => {
-        if (!onDropOnItem) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const rect = e.currentTarget.getBoundingClientRect();
-        const pos = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-        onDropOnItem(e, pos);
-      }}
+      data-drop-item={endpoint.id}
+      onPointerDown={onPointerDown}
       onClick={onSelect}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -79,7 +49,7 @@ export function EndpointListItem({
           onSelect();
         }
       }}
-      className={`group relative cursor-pointer border-b border-[#E0E1DF] px-4 py-3 transition focus:outline-none focus-visible:bg-white ${
+      className={`group relative cursor-pointer select-none border-b border-[#E0E1DF] px-4 py-3 transition focus:outline-none focus-visible:bg-white ${
         selected ? 'bg-white' : 'hover:bg-[#EBECEB]/70'
       } ${!endpoint.enabled ? 'opacity-55' : ''} ${isDragging ? 'opacity-40' : ''}`}
     >

@@ -30,3 +30,196 @@ dialog::backdrop {
   background: rgba(80, 81, 79, 0.32);
   backdrop-filter: blur(3px);
 }
+
+/* Dark Mode Theme */
+html.dark {
+  color-scheme: dark;
+  --ms-ink: #e6e8ec;
+  --ms-surface: #1c1f24;
+  --ms-surface-muted: #14161a;
+  --ms-surface-subtle: #252930;
+  --ms-border: #2e323b;
+}
+
+html.dark body {
+  background-color: #14161a;
+  color: #e6e8ec;
+}
+
+html.dark ::selection {
+  background-color: rgba(92, 184, 228, 0.35);
+  color: #ffffff;
+}
+
+html.dark dialog::backdrop {
+  background: rgba(0, 0, 0, 0.62);
+}
+
+/* Elevated & card surfaces */
+html.dark .bg-white,
+html.dark .bg-white\/95,
+html.dark .bg-white\/80 {
+  background-color: #1e2127;
+}
+
+/* Secondary & sidebar surfaces */
+html.dark .bg-\[\#FCFBF9\],
+html.dark .bg-\[\#FCFBF8\],
+html.dark .bg-\[\#FAF9F6\],
+html.dark .bg-\[\#FAF9F6\]\/60,
+html.dark .bg-\[\#FAF9F6\]\/70,
+html.dark .bg-\[\#F7F5F0\] {
+  background-color: #181a1f;
+}
+
+/* Base canvas, navbar & muted strips */
+html.dark .bg-\[\#F5F5F4\],
+html.dark .bg-\[\#F5F5F4\]\/60,
+html.dark .bg-\[\#F8F7F4\],
+html.dark .bg-\[\#F5F4F0\],
+html.dark .bg-\[\#F5F3EE\],
+html.dark .bg-\[\#F3F2EE\],
+html.dark .bg-\[\#F3F1EC\],
+html.dark .bg-\[\#F1F0EC\],
+html.dark .bg-\[\#F1F0EC\]\/80,
+html.dark .bg-\[\#F1EFEA\],
+html.dark .bg-\[\#EFECE6\],
+html.dark .bg-\[\#EBECEB\],
+html.dark .bg-\[\#ECEAE4\]\/70 {
+  background-color: #14161a;
+}
+
+/* Hairlines, badges & pill surfaces */
+html.dark .bg-\[\#E7E5E0\],
+html.dark .bg-\[\#E0E1DF\],
+html.dark .bg-\[\#50514F\]\/10 {
+  background-color: #282c34;
+}
+
+html.dark .bg-\[\#50514F\]\/20,
+html.dark .bg-\[\#50514F\]\/30,
+html.dark .bg-\[\#50514F\]\/35 {
+  background-color: rgba(0, 0, 0, 0.52);
+}
+
+/* Hover & focus surfaces */
+html.dark .hover\:bg-\[\#F5F5F4\]:hover,
+html.dark .hover\:bg-\[\#F5F4F0\]:hover,
+html.dark .hover\:bg-\[\#FAF9F6\]:hover,
+html.dark .hover\:bg-\[\#F1EFEA\]\/80:hover,
+html.dark .hover\:bg-\[\#EFECE6\]:hover,
+html.dark .hover\:bg-\[\#EFECE6\]\/70:hover,
+html.dark .hover\:bg-\[\#EBECEB\]\/70:hover,
+html.dark .hover\:bg-\[\#ECEAE4\]\/70:hover,
+html.dark .hover\:bg-\[\#E7E5E0\]:hover {
+  background-color: #282c34;
+}
+
+html.dark .focus\:bg-white:focus,
+html.dark .focus-within\:bg-white:focus-within,
+html.dark .focus-visible\:bg-white:focus-visible {
+  background-color: #23272e;
+}
+
+/* Borders */
+html.dark .border-\[\#E7E5E0\],
+html.dark .border-\[\#EFECE6\],
+html.dark .border-\[\#E0E1DF\],
+html.dark .border-\[\#E2DFD7\],
+html.dark .border-\[\#E2E1DC\],
+html.dark .border-\[\#F1EFEA\],
+html.dark .border-\[\#F3F1EC\],
+html.dark .border-\[\#E5E2DA\],
+html.dark .border-\[\#CBC7BD\],
+html.dark .border-\[\#D6D3CD\],
+html.dark .border-\[\#D6D4CE\],
+html.dark .border-\[\#50514F\]\/25 {
+  border-color: #2e323b;
+}
+
+/* Text colors */
+html.dark .text-\[\#50514F\],
+html.dark .text-\[\#1C1917\],
+html.dark .text-\[\#292524\],
+html.dark .text-\[\#44403C\],
+html.dark .text-\[\#57534E\] {
+  color: #e6e8ec;
+}
+
+html.dark .text-\[\#50514F\]\/85,
+html.dark .text-\[\#50514F\]\/80 {
+  color: rgba(230, 232, 236, 0.86);
+}
+
+html.dark .text-\[\#50514F\]\/75,
+html.dark .text-\[\#50514F\]\/70,
+html.dark .text-\[\#78716C\] {
+  color: rgba(230, 232, 236, 0.72);
+}
+
+html.dark .text-\[\#50514F\]\/65,
+html.dark .text-\[\#50514F\]\/60,
+html.dark .text-\[\#50514F\]\/55,
+html.dark .text-\[\#50514F\]\/50,
+html.dark .text-\[\#A8A29E\] {
+  color: rgba(230, 232, 236, 0.56);
+}
+
+html.dark .text-\[\#50514F\]\/45,
+html.dark .text-\[\#50514F\]\/40,
+html.dark .text-\[\#50514F\]\/35,
+html.dark .text-\[\#50514F\]\/30 {
+  color: rgba(230, 232, 236, 0.42);
+}
+
+html.dark .hover\:text-\[\#50514F\]:hover,
+html.dark .hover\:text-\[\#1C1917\]:hover {
+  color: #ffffff;
+}
+
+html.dark .placeholder\:text-\[\#50514F\]\/45::placeholder {
+  color: rgba(230, 232, 236, 0.42);
+}
+
+/* Accent & syntax readability in dark mode */
+html.dark .text-\[\#247BA0\] {
+  color: #5cb8e4;
+}
+
+html.dark .text-\[\#265C53\] {
+  color: #70c1b3;
+}
+
+html.dark .text-\[\#6E590B\],
+html.dark .text-\[\#B45309\] {
+  color: #fbbf24;
+}
+
+html.dark .text-\[\#7C3AED\] {
+  color: #c084fc;
+}
+
+html.dark .text-\[\#B8322F\],
+html.dark .text-\[\#C43C39\] {
+  color: #f87171;
+}
+
+html.dark .caret-\[\#50514F\] {
+  caret-color: #e6e8ec;
+}
+
+html.dark .bg-\[\#50514F\] {
+  background-color: #247ba0;
+}
+
+html.dark .hover\:bg-\[\#3E3F3D\]:hover {
+  background-color: #1d6483;
+}
+
+html.dark .hover\:bg-\[\#F3F2EE\]:hover {
+  background-color: #282c34;
+}
+
+html.dark .hover\:text-\[\#3A3B39\]:hover {
+  color: #ffffff;
+}

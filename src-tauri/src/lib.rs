@@ -111,6 +111,7 @@ pub fn run() {
                 log_tx,
                 http_client: build_http_client(),
                 port_change_tx,
+                memory_logs: Arc::new(Mutex::new(std::collections::HashMap::new())),
             };
 
             let app_handle = app.handle().clone();

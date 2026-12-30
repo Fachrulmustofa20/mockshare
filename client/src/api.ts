@@ -154,17 +154,26 @@ export const api = {
       isDesktop: boolean;
       guideSeen: boolean;
       defaultPassthroughUrl: string;
+      logStorageMode?: 'sqlite' | 'memory';
+      logMaxCount?: number;
+      logRetentionDays?: number;
       localIp?: string;
     }>('/api/settings'),
   updateSettings: (data: {
     port?: number;
     guideSeen?: boolean;
     defaultPassthroughUrl?: string;
+    logStorageMode?: 'sqlite' | 'memory';
+    logMaxCount?: number;
+    logRetentionDays?: number;
   }) =>
     request<{
       port: number;
       guideSeen: boolean;
       defaultPassthroughUrl: string;
+      logStorageMode?: 'sqlite' | 'memory';
+      logMaxCount?: number;
+      logRetentionDays?: number;
       isDesktop: boolean;
       redirectUrl: string;
     }>('/api/settings', {

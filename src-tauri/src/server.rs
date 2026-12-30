@@ -46,6 +46,100 @@ pub struct AppState {
     pub log_tx: broadcast::Sender<RequestLog>,
     pub http_client: reqwest::Client,
     pub port_change_tx: mpsc::UnboundedSender<u16>,
+    pub memory_logs: Arc<Mutex<HashMap<String, Vec<RequestLog>>>>,
+}
+
+const MAX_LOG_BODY_CHARS: usize = 65_536;
+
+fn truncate_log_text(text: &str) -> String {
+    if text.len() <= MAX_LOG_BODY_CHARS {
+        return text.to_string();
+    }
+    let mut end = MAX_LOG_BODY_CHARS;
+    while !text.is_char_boundary(end) && end > 0 {
+        end -= 1;
+    }
+    format!(
+        "{}\n... [truncated {} bytes]",
+        &text[..end],
+        text.len() - end
+    )
+}
+
+fn prune_sqlite_logs(
+    conn: &Connection,
+    project_id: &str,
+    source: &str,
+    max_count: u32,
+    retention_days: u32,
+) {
+    if retention_days > 0 {
+        let cutoff = (Utc::now() - chrono::Duration::days(retention_days as i64)).to_rfc3339();
+        let _ = conn.execute(
+            "DELETE FROM request_logs WHERE project_id = ? AND source = ? AND created_at < ?",
+            params![project_id, source, cutoff],
+        );
+    }
+    let _ = conn.execute(
+        "DELETE FROM request_logs WHERE project_id = ? AND source = ? AND id NOT IN (SELECT id FROM request_logs WHERE project_id = ? AND source = ? ORDER BY created_at DESC LIMIT ?)",
+        params![project_id, source, project_id, source, max_count as i64],
+    );
+}
+
+fn record_project_log(state: &AppState, mut entry: RequestLog) {
+    let active = state.active_port.load(Ordering::SeqCst);
+    let settings = read_settings(&state.data_dir, active);
+    let max_count = settings.log_max_count.clamp(20, 2000) as usize;
+    entry.request_body = truncate_log_text(&entry.request_body);
+    entry.response_body = truncate_log_text(&entry.response_body);
+
+    if settings.log_storage_mode == "memory" {
+        let key = format!("{}:{}", entry.project_id, entry.source);
+        if let Ok(mut map) = state.memory_logs.lock() {
+            let list = map.entry(key).or_default();
+            list.insert(0, entry.clone());
+            if list.len() > max_count {
+                list.truncate(max_count);
+            }
+        }
+        let _ = state.log_tx.send(entry);
+        return;
+    }
+
+    if let Ok(conn) = lock_db(&state.db) {
+        let _ = conn.execute(
+            "INSERT INTO request_logs (id, project_id, source, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                entry.id,
+                entry.project_id,
+                entry.source,
+                entry.endpoint_id,
+                entry.rule_id,
+                entry.rule_name,
+                entry.method,
+                entry.path,
+                entry.full_url,
+                serde_json::to_string(&entry.request_headers).unwrap_or_else(|_| "{}".to_string()),
+                serde_json::to_string(&entry.request_query).unwrap_or_else(|_| "{}".to_string()),
+                entry.request_body,
+                entry.response_status,
+                serde_json::to_string(&entry.response_headers).unwrap_or_else(|_| "{}".to_string()),
+                entry.response_body,
+                entry.delay_ms,
+                entry.duration_ms,
+                if entry.matched { 1 } else { 0 },
+                entry.created_at
+            ],
+        );
+        prune_sqlite_logs(
+            &conn,
+            &entry.project_id,
+            &entry.source,
+            settings.log_max_count,
+            settings.log_retention_days,
+        );
+    }
+    let _ = state.log_tx.send(entry);
 }
 
 #[derive(Debug)]
@@ -297,6 +391,9 @@ async fn get_settings(State(state): State<AppState>) -> impl IntoResponse {
         "isDesktop": true,
         "guideSeen": settings.guide_seen,
         "defaultPassthroughUrl": settings.default_passthrough_url,
+        "logStorageMode": settings.log_storage_mode,
+        "logMaxCount": settings.log_max_count,
+        "logRetentionDays": settings.log_retention_days,
         "localIp": detect_local_ip(),
     }))
 }
@@ -307,6 +404,9 @@ struct UpdateSettingsReq {
     port: Option<Value>,
     guide_seen: Option<bool>,
     default_passthrough_url: Option<String>,
+    log_storage_mode: Option<String>,
+    log_max_count: Option<u32>,
+    log_retention_days: Option<u32>,
 }
 
 async fn update_settings(
@@ -331,8 +431,22 @@ async fn update_settings(
         parsed_port,
         body.guide_seen,
         body.default_passthrough_url,
+        body.log_storage_mode,
+        body.log_max_count,
+        body.log_retention_days,
         active,
     );
+
+    if saved.log_storage_mode == "sqlite" && saved.log_retention_days > 0 {
+        if let Ok(conn) = lock_db(&state.db) {
+            let cutoff =
+                (Utc::now() - chrono::Duration::days(saved.log_retention_days as i64)).to_rfc3339();
+            let _ = conn.execute(
+                "DELETE FROM request_logs WHERE created_at < ?",
+                params![cutoff],
+            );
+        }
+    }
 
     if let Some(new_port) = parsed_port {
         if new_port != active {
@@ -348,6 +462,9 @@ async fn update_settings(
         "port": saved.port,
         "guideSeen": saved.guide_seen,
         "defaultPassthroughUrl": saved.default_passthrough_url,
+        "logStorageMode": saved.log_storage_mode,
+        "logMaxCount": saved.log_max_count,
+        "logRetentionDays": saved.log_retention_days,
         "isDesktop": true,
         "redirectUrl": format!("http://localhost:{}", saved.port),
     })))
@@ -1267,15 +1384,41 @@ async fn list_logs(
     Path(project_id): Path<String>,
     Query(q): Query<LogsQuery>,
 ) -> ApiResult<Json<Vec<RequestLog>>> {
-    let conn = lock_db(&state.db)?;
-    require_owned_project(&conn, &project_id)?;
-    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let limit = q.limit.unwrap_or(100).clamp(1, 2000) as usize;
     let source = normalize_log_source(q.source.as_deref());
+    let active = state.active_port.load(Ordering::SeqCst);
+    let settings = read_settings(&state.data_dir, active);
+
+    {
+        let conn = lock_db(&state.db)?;
+        require_owned_project(&conn, &project_id)?;
+        if settings.log_storage_mode == "sqlite" && settings.log_retention_days > 0 {
+            let cutoff =
+                (Utc::now() - chrono::Duration::days(settings.log_retention_days as i64))
+                    .to_rfc3339();
+            let _ = conn.execute(
+                "DELETE FROM request_logs WHERE project_id = ? AND source = ? AND created_at < ?",
+                params![project_id, source, cutoff],
+            );
+        }
+    }
+
+    if settings.log_storage_mode == "memory" {
+        let key = format!("{project_id}:{source}");
+        let logs = state
+            .memory_logs
+            .lock()
+            .map(|m| m.get(&key).cloned().unwrap_or_default())
+            .unwrap_or_default();
+        return Ok(Json(logs.into_iter().take(limit).collect()));
+    }
+
+    let conn = lock_db(&state.db)?;
     let mut stmt = conn.prepare(
         "SELECT * FROM request_logs WHERE project_id = ? AND source = ? ORDER BY created_at DESC LIMIT ?",
     )?;
     let logs = stmt
-        .query_map(params![project_id, source, limit], map_log)?
+        .query_map(params![project_id, source, limit as i64], map_log)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(logs))
 }
@@ -1285,13 +1428,17 @@ async fn clear_logs(
     Path(project_id): Path<String>,
     Query(q): Query<LogsQuery>,
 ) -> ApiResult<Json<Value>> {
+    let source = normalize_log_source(q.source.as_deref());
+    if let Ok(mut map) = state.memory_logs.lock() {
+        map.remove(&format!("{project_id}:{source}"));
+    }
     let conn = lock_db(&state.db)?;
     require_owned_project(&conn, &project_id)?;
-    let source = normalize_log_source(q.source.as_deref());
     conn.execute(
         "DELETE FROM request_logs WHERE project_id = ? AND source = ?",
         params![project_id, source],
     )?;
+    let _ = conn.execute_batch("VACUUM;");
     Ok(Json(json!({ "cleared": true })))
 }
 
@@ -1429,34 +1576,30 @@ async fn execute_http_client(
                 } else {
                     error_msg.clone().unwrap_or_else(|| "Network Error".to_string())
                 };
-                let _ = conn.execute(
-                    "INSERT INTO request_logs (id, project_id, source, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at) VALUES (?, ?, 'http_client', NULL, NULL, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, 0, ?, ?, ?)",
-                    params![
-                        log_id,
-                        pid,
-                        rule_name,
-                        method_str,
-                        parsed_path,
-                        url,
-                        serde_json::to_string(&req_headers_map).unwrap_or_else(|_| "{}".to_string()),
-                        req_body_str,
-                        status,
-                        serde_json::to_string(&resp_headers).unwrap_or_else(|_| "{}".to_string()),
-                        logged_body,
+                record_project_log(
+                    &state,
+                    RequestLog {
+                        id: log_id,
+                        project_id: pid,
+                        source: "http_client".to_string(),
+                        endpoint_id: None,
+                        rule_id: None,
+                        rule_name: Some(rule_name),
+                        method: method_str,
+                        path: parsed_path,
+                        full_url: url.clone(),
+                        request_headers: req_headers_map,
+                        request_query: HashMap::new(),
+                        request_body: req_body_str,
+                        response_status: status,
+                        response_headers: resp_headers.clone(),
+                        response_body: logged_body,
+                        delay_ms: 0,
                         duration_ms,
-                        if ok { 1 } else { 0 },
-                        created_at
-                    ],
+                        matched: ok,
+                        created_at,
+                    },
                 );
-                let _ = conn.execute(
-                    "DELETE FROM request_logs WHERE project_id = ? AND source = 'http_client' AND id NOT IN (SELECT id FROM request_logs WHERE project_id = ? AND source = 'http_client' ORDER BY created_at DESC LIMIT 500)",
-                    params![pid, pid],
-                );
-                if let Ok(entry) =
-                    conn.query_row("SELECT * FROM request_logs WHERE id = ?", params![log_id], map_log)
-                {
-                    let _ = state.log_tx.send(entry);
-                }
             }
         }
     }
@@ -2631,40 +2774,30 @@ async fn handle_mock_request(
     let created_at = Utc::now().to_rfc3339();
     let full_url = format!("{}{}", mock_path, search);
 
-    if let Ok(conn) = lock_db(&state.db) {
-        let _ = conn.execute(
-            "INSERT INTO request_logs (id, project_id, source, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at) VALUES (?, ?, 'mock', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                log_id,
-                project.id,
-                matched_endpoint.as_ref().map(|e| e.id.clone()),
-                resolution.rule_id,
-                resolution.rule_name,
-                method_str,
-                mock_path,
-                full_url,
-                serde_json::to_string(&request_headers).unwrap_or_else(|_| "{}".to_string()),
-                serde_json::to_string(&request_query).unwrap_or_else(|_| "{}".to_string()),
-                raw_body_str,
-                resolution.status_code,
-                serde_json::to_string(&resolution.response_headers).unwrap_or_else(|_| "{}".to_string()),
-                resolution.response_body_text,
-                resolution.simulated_delay_ms,
-                duration_ms,
-                if resolution.matched { 1 } else { 0 },
-                created_at
-            ],
-        );
-        let _ = conn.execute(
-            "DELETE FROM request_logs WHERE project_id = ? AND source = 'mock' AND id NOT IN (SELECT id FROM request_logs WHERE project_id = ? AND source = 'mock' ORDER BY created_at DESC LIMIT 500)",
-            params![project.id, project.id],
-        );
-        if let Ok(entry) =
-            conn.query_row("SELECT * FROM request_logs WHERE id = ?", params![log_id], map_log)
-        {
-            let _ = state.log_tx.send(entry);
-        }
-    }
+    record_project_log(
+        &state,
+        RequestLog {
+            id: log_id,
+            project_id: project.id.clone(),
+            source: "mock".to_string(),
+            endpoint_id: matched_endpoint.as_ref().map(|e| e.id.clone()),
+            rule_id: resolution.rule_id.clone(),
+            rule_name: resolution.rule_name.clone(),
+            method: method_str,
+            path: mock_path,
+            full_url,
+            request_headers,
+            request_query,
+            request_body: raw_body_str,
+            response_status: resolution.status_code,
+            response_headers: resolution.response_headers.clone(),
+            response_body: resolution.response_body_text.clone(),
+            delay_ms: resolution.simulated_delay_ms,
+            duration_ms,
+            matched: resolution.matched,
+            created_at,
+        },
+    );
 
     let http_status =
         StatusCode::from_u16(resolution.status_code as u16).unwrap_or(StatusCode::OK);
@@ -2751,6 +2884,7 @@ mod tests {
             log_tx,
             http_client: build_http_client(),
             port_change_tx: port_tx,
+            memory_logs: Arc::new(Mutex::new(HashMap::new())),
         };
         (build_router(state), dir)
     }

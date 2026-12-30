@@ -1,9 +1,11 @@
-import { ArrowRightLeft, Loader2, Server } from 'lucide-react';
+import { ArrowRightLeft, Database, Loader2, Server } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { api } from '../api';
 import { Button } from './ui/Button';
 import { ModalDialog } from './ui/Dialog';
+import { Dropdown } from './ui/Dropdown';
 import { Input } from './ui/Input';
+import { SegmentedControl } from './ui/SegmentedControl';
 
 interface SettingsModalProps {
   open: boolean;
@@ -16,6 +18,9 @@ export function SettingsModal({ open, activeProjectSlug, onClose }: SettingsModa
   const passthroughId = useId();
   const [portInput, setPortInput] = useState('4783');
   const [defaultPassthroughUrl, setDefaultPassthroughUrl] = useState('');
+  const [logStorageMode, setLogStorageMode] = useState<'sqlite' | 'memory'>('sqlite');
+  const [logMaxCount, setLogMaxCount] = useState('500');
+  const [logRetentionDays, setLogRetentionDays] = useState('0');
   const [currentPort, setCurrentPort] = useState<number>(4783);
   const [isDesktop, setIsDesktop] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -34,6 +39,9 @@ export function SettingsModal({ open, activeProjectSlug, onClose }: SettingsModa
         setPortInput(String(res.port));
         setCurrentPort(res.port);
         setDefaultPassthroughUrl(res.defaultPassthroughUrl ?? '');
+        setLogStorageMode(res.logStorageMode === 'memory' ? 'memory' : 'sqlite');
+        setLogMaxCount(String(res.logMaxCount ?? 500));
+        setLogRetentionDays(String(res.logRetentionDays ?? 0));
         setIsDesktop(res.isDesktop);
       })
       .catch((err) => {
@@ -64,6 +72,9 @@ export function SettingsModal({ open, activeProjectSlug, onClose }: SettingsModa
       const res = await api.updateSettings({
         port: parsed,
         defaultPassthroughUrl: trimmedUrl,
+        logStorageMode,
+        logMaxCount: Number(logMaxCount) || 500,
+        logRetentionDays: Number(logRetentionDays) || 0,
         guideSeen: true,
       });
       setCurrentPort(res.port);
@@ -171,6 +182,71 @@ export function SettingsModal({ open, activeProjectSlug, onClose }: SettingsModa
           <p className="mt-1.5 text-[11px] leading-relaxed text-[#50514F]/70">
             Requests that do not match any mapped endpoint (and Pass-through endpoints without a
             project URL) will automatically pass through here.
+          </p>
+        </div>
+
+        <div className="space-y-3 border-t border-[#EFECE6] pt-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-[#50514F]">
+              <Database className="h-3.5 w-3.5 text-[#247BA0]" />
+              Live Logs Storage
+            </span>
+            <SegmentedControl
+              value={logStorageMode}
+              onChange={(v) => setLogStorageMode(v)}
+              options={[
+                { value: 'sqlite', label: 'SQLite' },
+                { value: 'memory', label: 'In-Memory' },
+              ]}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[#50514F]/80">
+                Max Logs Kept
+              </label>
+              <Dropdown
+                ariaLabel="Max Logs Kept"
+                value={logMaxCount}
+                onChange={setLogMaxCount}
+                className="w-full"
+                triggerClassName="w-full bg-white text-xs"
+                options={[
+                  { value: '100', label: '100 logs' },
+                  { value: '200', label: '200 logs' },
+                  { value: '500', label: '500 logs' },
+                  { value: '1000', label: '1000 logs' },
+                ]}
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[#50514F]/80">
+                Auto-Retention
+              </label>
+              <Dropdown
+                ariaLabel="Auto-Retention"
+                value={logRetentionDays}
+                onChange={setLogRetentionDays}
+                disabled={logStorageMode === 'memory'}
+                className="w-full"
+                triggerClassName="w-full bg-white text-xs"
+                options={[
+                  { value: '0', label: 'By max count' },
+                  { value: '1', label: '1 day' },
+                  { value: '3', label: '3 days' },
+                  { value: '7', label: '7 days' },
+                  { value: '30', label: '30 days' },
+                ]}
+              />
+            </div>
+          </div>
+
+          <p className="text-[11px] leading-relaxed text-[#50514F]/70">
+            {logStorageMode === 'memory'
+              ? 'In-Memory mode keeps logs in RAM only and clears automatically when the app closes.'
+              : 'SQLite mode persists logs up to the limit/retention above (bodies > 64 KB are truncated, and Clear reclaims disk space).'}
           </p>
         </div>
 

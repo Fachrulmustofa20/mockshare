@@ -2,10 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { dataDir } from './db.js';
 
+export type LogStorageMode = 'sqlite' | 'memory';
+
 export interface AppSettings {
   port: number;
   guideSeen?: boolean;
   defaultPassthroughUrl?: string;
+  logStorageMode?: LogStorageMode;
+  logMaxCount?: number;
+  logRetentionDays?: number;
 }
 
 const settingsPath = path.join(dataDir, 'settings.json');
@@ -18,6 +23,18 @@ export function readSettings(fallbackPort: number): AppSettings {
         typeof parsed.port === 'number' && parsed.port >= 1024 && parsed.port <= 65535
           ? Math.round(parsed.port)
           : fallbackPort;
+      const logStorageMode: LogStorageMode =
+        parsed.logStorageMode === 'memory' ? 'memory' : 'sqlite';
+      const logMaxCount =
+        typeof parsed.logMaxCount === 'number' && parsed.logMaxCount >= 20 && parsed.logMaxCount <= 2000
+          ? Math.round(parsed.logMaxCount)
+          : 500;
+      const logRetentionDays =
+        typeof parsed.logRetentionDays === 'number' &&
+        parsed.logRetentionDays >= 0 &&
+        parsed.logRetentionDays <= 365
+          ? Math.round(parsed.logRetentionDays)
+          : 0;
       return {
         port,
         guideSeen: Boolean(parsed.guideSeen),
@@ -25,12 +42,22 @@ export function readSettings(fallbackPort: number): AppSettings {
           typeof parsed.defaultPassthroughUrl === 'string'
             ? parsed.defaultPassthroughUrl.trim().replace(/\/+$/, '')
             : '',
+        logStorageMode,
+        logMaxCount,
+        logRetentionDays,
       };
     }
   } catch {
     // Fallback to default port
   }
-  return { port: fallbackPort, guideSeen: false, defaultPassthroughUrl: '' };
+  return {
+    port: fallbackPort,
+    guideSeen: false,
+    defaultPassthroughUrl: '',
+    logStorageMode: 'sqlite',
+    logMaxCount: 500,
+    logRetentionDays: 0,
+  };
 }
 
 export function writeSettings(
@@ -48,11 +75,30 @@ export function writeSettings(
     typeof next.defaultPassthroughUrl === 'string'
       ? next.defaultPassthroughUrl.trim().replace(/\/+$/, '')
       : current.defaultPassthroughUrl ?? '';
+  const logStorageMode: LogStorageMode =
+    next.logStorageMode === 'memory' || next.logStorageMode === 'sqlite'
+      ? next.logStorageMode
+      : current.logStorageMode ?? 'sqlite';
+  const logMaxCount =
+    typeof next.logMaxCount === 'number'
+      ? Math.max(20, Math.min(2000, Math.round(next.logMaxCount)))
+      : current.logMaxCount ?? 500;
+  const logRetentionDays =
+    typeof next.logRetentionDays === 'number'
+      ? Math.max(0, Math.min(365, Math.round(next.logRetentionDays)))
+      : current.logRetentionDays ?? 0;
 
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
-  const merged: AppSettings = { port, guideSeen, defaultPassthroughUrl };
+  const merged: AppSettings = {
+    port,
+    guideSeen,
+    defaultPassthroughUrl,
+    logStorageMode,
+    logMaxCount,
+    logRetentionDays,
+  };
   fs.writeFileSync(settingsPath, JSON.stringify(merged, null, 2), 'utf-8');
 
   // Keep server/.env and client/vite.config.ts in sync when running in web workspace

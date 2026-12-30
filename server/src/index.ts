@@ -24,6 +24,92 @@ import {
 import { localWorkspaceMiddleware } from './auth.js';
 import { findBestMatchingEndpoint, normalizePath, selectMatchingRule } from './matcher.js';
 import { readSettings, writeSettings } from './settings.js';
+import type { RequestLog } from './types.js';
+
+const memoryLogs = new Map<string, RequestLog[]>();
+const MAX_LOG_BODY_CHARS = 65_536;
+
+function truncateLogText(text: string): string {
+  if (!text || text.length <= MAX_LOG_BODY_CHARS) return text;
+  return `${text.slice(0, MAX_LOG_BODY_CHARS)}\n... [truncated ${text.length - MAX_LOG_BODY_CHARS} chars]`;
+}
+
+function pruneSqliteProjectLogs(
+  projectId: string,
+  source: 'mock' | 'http_client',
+  maxCount: number,
+  retentionDays: number
+) {
+  if (retentionDays > 0) {
+    const cutoff = new Date(Date.now() - retentionDays * 86_400_000).toISOString();
+    db.prepare(
+      'DELETE FROM request_logs WHERE project_id = ? AND source = ? AND created_at < ?'
+    ).run(projectId, source, cutoff);
+  }
+  db.prepare(
+    `DELETE FROM request_logs WHERE project_id = ? AND source = ? AND id NOT IN (
+      SELECT id FROM request_logs WHERE project_id = ? AND source = ? ORDER BY created_at DESC LIMIT ?
+    )`
+  ).run(projectId, source, projectId, source, maxCount);
+}
+
+function recordProjectLog(entry: RequestLog) {
+  const settings = readSettings(activePort);
+  const mode = settings.logStorageMode ?? 'sqlite';
+  const maxCount = settings.logMaxCount ?? 500;
+  const retentionDays = settings.logRetentionDays ?? 0;
+
+  const cleanEntry: RequestLog = {
+    ...entry,
+    requestBody: truncateLogText(entry.requestBody),
+    responseBody: truncateLogText(entry.responseBody),
+  };
+
+  if (mode === 'memory') {
+    const key = `${cleanEntry.projectId}:${cleanEntry.source ?? 'mock'}`;
+    const list = memoryLogs.get(key) ?? [];
+    list.unshift(cleanEntry);
+    if (list.length > maxCount) list.length = maxCount;
+    memoryLogs.set(key, list);
+    broadcastProjectLog(cleanEntry);
+    return;
+  }
+
+  db.prepare(
+    `INSERT INTO request_logs
+      (id, project_id, source, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    cleanEntry.id,
+    cleanEntry.projectId,
+    cleanEntry.source ?? 'mock',
+    cleanEntry.endpointId,
+    cleanEntry.ruleId,
+    cleanEntry.ruleName,
+    cleanEntry.method,
+    cleanEntry.path,
+    cleanEntry.fullUrl,
+    JSON.stringify(cleanEntry.requestHeaders),
+    JSON.stringify(cleanEntry.requestQuery),
+    cleanEntry.requestBody,
+    cleanEntry.responseStatus,
+    JSON.stringify(cleanEntry.responseHeaders),
+    cleanEntry.responseBody,
+    cleanEntry.delayMs,
+    cleanEntry.durationMs,
+    cleanEntry.matched ? 1 : 0,
+    cleanEntry.createdAt
+  );
+
+  pruneSqliteProjectLogs(
+    cleanEntry.projectId,
+    cleanEntry.source ?? 'mock',
+    maxCount,
+    retentionDays
+  );
+
+  broadcastProjectLog(cleanEntry);
+}
 import { broadcastProjectLog, subscribeProjectLogs } from './sse.js';
 import type { HttpMethod } from './types.js';
 
@@ -114,13 +200,23 @@ app.get('/api/settings', (c) => {
     isDesktop: false,
     guideSeen: Boolean(settings.guideSeen),
     defaultPassthroughUrl: settings.defaultPassthroughUrl ?? '',
+    logStorageMode: settings.logStorageMode ?? 'sqlite',
+    logMaxCount: settings.logMaxCount ?? 500,
+    logRetentionDays: settings.logRetentionDays ?? 0,
     localIp: detectLocalIp(),
   });
 });
 
 app.put('/api/settings', async (c) => {
   const body = await c.req.json().catch(() => null);
-  const patch: { port?: number; guideSeen?: boolean; defaultPassthroughUrl?: string } = {};
+  const patch: {
+    port?: number;
+    guideSeen?: boolean;
+    defaultPassthroughUrl?: string;
+    logStorageMode?: 'sqlite' | 'memory';
+    logMaxCount?: number;
+    logRetentionDays?: number;
+  } = {};
 
   if (body?.port !== undefined) {
     const nextPort = Number(body.port);
@@ -138,7 +234,28 @@ app.put('/api/settings', async (c) => {
     patch.defaultPassthroughUrl = body.defaultPassthroughUrl.trim().replace(/\/+$/, '');
   }
 
+  if (body?.logStorageMode === 'memory' || body?.logStorageMode === 'sqlite') {
+    patch.logStorageMode = body.logStorageMode;
+  }
+
+  if (body?.logMaxCount !== undefined) {
+    const n = Number(body.logMaxCount);
+    if (Number.isFinite(n)) patch.logMaxCount = n;
+  }
+
+  if (body?.logRetentionDays !== undefined) {
+    const d = Number(body.logRetentionDays);
+    if (Number.isFinite(d)) patch.logRetentionDays = d;
+  }
+
   const saved = writeSettings(patch, activePort);
+
+  if (saved.logStorageMode === 'sqlite' && (saved.logRetentionDays ?? 0) > 0) {
+    const cutoff = new Date(
+      Date.now() - (saved.logRetentionDays ?? 0) * 86_400_000
+    ).toISOString();
+    db.prepare('DELETE FROM request_logs WHERE created_at < ?').run(cutoff);
+  }
 
   if (typeof patch.port === 'number' && saved.port !== activePort) {
     setTimeout(() => {
@@ -156,6 +273,9 @@ app.put('/api/settings', async (c) => {
     port: saved.port,
     guideSeen: Boolean(saved.guideSeen),
     defaultPassthroughUrl: saved.defaultPassthroughUrl ?? '',
+    logStorageMode: saved.logStorageMode ?? 'sqlite',
+    logMaxCount: saved.logMaxCount ?? 500,
+    logRetentionDays: saved.logRetentionDays ?? 0,
     isDesktop: false,
     redirectUrl: `http://localhost:${saved.port}`,
   });
@@ -827,8 +947,21 @@ app.get('/api/projects/:projectId/logs', (c) => {
   if (!getOwnedProject(projectId, userId)) {
     return c.json({ error: 'Project not found' }, 404);
   }
-  const limit = Math.min(Number(c.req.query('limit') ?? 100), 500);
+  const limit = Math.min(Number(c.req.query('limit') ?? 100), 2000);
   const source = c.req.query('source') === 'http_client' ? 'http_client' : 'mock';
+  const settings = readSettings(activePort);
+  if (settings.logStorageMode === 'memory') {
+    const list = memoryLogs.get(`${projectId}:${source}`) ?? [];
+    return c.json(list.slice(0, limit));
+  }
+  if ((settings.logRetentionDays ?? 0) > 0) {
+    const cutoff = new Date(
+      Date.now() - (settings.logRetentionDays ?? 0) * 86_400_000
+    ).toISOString();
+    db.prepare(
+      'DELETE FROM request_logs WHERE project_id = ? AND source = ? AND created_at < ?'
+    ).run(projectId, source, cutoff);
+  }
   const rows = db
     .prepare(
       'SELECT * FROM request_logs WHERE project_id = ? AND source = ? ORDER BY created_at DESC LIMIT ?'
@@ -844,7 +977,13 @@ app.delete('/api/projects/:projectId/logs', (c) => {
     return c.json({ error: 'Project not found' }, 404);
   }
   const source = c.req.query('source') === 'http_client' ? 'http_client' : 'mock';
+  memoryLogs.delete(`${projectId}:${source}`);
   db.prepare('DELETE FROM request_logs WHERE project_id = ? AND source = ?').run(projectId, source);
+  try {
+    db.exec('VACUUM;');
+  } catch {
+    // Ignore VACUUM errors if busy
+  }
   return c.json({ cleared: true });
 });
 
@@ -1020,35 +1159,27 @@ app.post('/api/http-client/execute', async (c) => {
       ? `HTTP Client -> ${url}`
       : `HTTP Client Failed -> ${url}`;
     const loggedBody = result.ok ? result.body : (result.error ?? 'Network Error');
-    db.prepare(
-      `INSERT INTO request_logs
-        (id, project_id, source, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at)
-       VALUES (?, ?, 'http_client', NULL, NULL, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, 0, ?, ?, ?)`
-    ).run(
-      logId,
+    recordProjectLog({
+      id: logId,
       projectId,
+      source: 'http_client',
+      endpointId: null,
+      ruleId: null,
       ruleName,
       method,
-      parsedUrl.pathname || '/',
-      url,
-      JSON.stringify(rawHeaders),
-      reqBody,
-      result.status,
-      JSON.stringify(result.headers),
-      loggedBody,
-      result.durationMs,
-      result.ok ? 1 : 0,
-      createdAt
-    );
-    db.prepare(
-      `DELETE FROM request_logs WHERE project_id = ? AND source = 'http_client' AND id NOT IN (
-        SELECT id FROM request_logs WHERE project_id = ? AND source = 'http_client' ORDER BY created_at DESC LIMIT 500
-      )`
-    ).run(projectId, projectId);
-    const logEntry = mapLog(
-      db.prepare('SELECT * FROM request_logs WHERE id = ?').get(logId) as Record<string, unknown>
-    );
-    broadcastProjectLog(logEntry);
+      path: parsedUrl.pathname || '/',
+      fullUrl: url,
+      requestHeaders: rawHeaders,
+      requestQuery: {},
+      requestBody: reqBody,
+      responseStatus: result.status,
+      responseHeaders: result.headers,
+      responseBody: loggedBody,
+      delayMs: 0,
+      durationMs: result.durationMs,
+      matched: result.ok,
+      createdAt,
+    });
   }
 
   return c.json(result);
@@ -1982,42 +2113,27 @@ async function handleMockRequest(c: import('hono').Context) {
   const logId = randomUUID();
   const createdAt = new Date().toISOString();
 
-  db.prepare(
-    `INSERT INTO request_logs
-      (id, project_id, source, endpoint_id, rule_id, rule_name, method, path, full_url, request_headers, request_query, request_body, response_status, response_headers, response_body, delay_ms, duration_ms, matched, created_at)
-     VALUES (?, ?, 'mock', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    logId,
-    project.id,
-    matchedEndpoint ? matchedEndpoint.id : null,
-    matchedRuleId,
-    matchedRuleName,
+  recordProjectLog({
+    id: logId,
+    projectId: project.id,
+    source: 'mock',
+    endpointId: matchedEndpoint ? matchedEndpoint.id : null,
+    ruleId: matchedRuleId,
+    ruleName: matchedRuleName,
     method,
-    mockPath,
-    `${mockPath}${urlObj.search}`,
-    JSON.stringify(requestHeaders),
-    JSON.stringify(requestQuery),
-    rawBody,
-    statusCode,
-    JSON.stringify(responseHeaders),
+    path: mockPath,
+    fullUrl: `${mockPath}${urlObj.search}`,
+    requestHeaders,
+    requestQuery,
+    requestBody: rawBody,
+    responseStatus: statusCode,
+    responseHeaders,
     responseBody,
-    simulatedDelayMs,
+    delayMs: simulatedDelayMs,
     durationMs,
-    matched ? 1 : 0,
-    createdAt
-  );
-
-  // Keep latest 500 logs per project
-  db.prepare(
-    `DELETE FROM request_logs WHERE project_id = ? AND source = 'mock' AND id NOT IN (
-      SELECT id FROM request_logs WHERE project_id = ? AND source = 'mock' ORDER BY created_at DESC LIMIT 500
-    )`
-  ).run(project.id, project.id);
-
-  const logEntry = mapLog(
-    db.prepare('SELECT * FROM request_logs WHERE id = ?').get(logId) as Record<string, unknown>
-  );
-  broadcastProjectLog(logEntry);
+    matched,
+    createdAt,
+  });
 
   const headers = new Headers();
   for (const [k, v] of Object.entries(responseHeaders)) {

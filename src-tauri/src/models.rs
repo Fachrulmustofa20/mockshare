@@ -103,6 +103,14 @@ pub struct RequestLog {
     pub created_at: String,
 }
 
+fn default_log_storage_mode() -> String {
+    "sqlite".to_string()
+}
+
+fn default_log_max_count() -> u32 {
+    500
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -111,6 +119,12 @@ pub struct AppSettings {
     pub guide_seen: bool,
     #[serde(default)]
     pub default_passthrough_url: String,
+    #[serde(default = "default_log_storage_mode")]
+    pub log_storage_mode: String,
+    #[serde(default = "default_log_max_count")]
+    pub log_max_count: u32,
+    #[serde(default)]
+    pub log_retention_days: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

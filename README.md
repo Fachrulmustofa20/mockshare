@@ -12,11 +12,11 @@ A local-first **Web & Cross-Platform Desktop (macOS, Windows & Linux) Mock API S
   - **Share on Same Wi-Fi / LAN** using your detected local IP address so mobile apps or teammates on the same network can hit your local mock endpoints.
 - **Pass-Through Proxying**
   - Set an optional **Pass-Through URL** per project to forward unmatched requests to a real upstream API.
-- **Folders, Drag-and-Drop & Postman / cURL Import & Export**
-  - Categorize endpoints into collapsible folders (create, rename, and delete with confirmation when a folder contains endpoints).
-  - Drag and drop endpoints to reorder them or move them into/out of folders.
-  - Resizable sidebars and response rules panels, plus a toggle button to hide/show the sidebar.
-  - Import endpoints or HTTP requests from **Postman Collections** or **cURL commands**, and export them back as Postman Collection JSON.
+- **Folders, Nested Subfolders, Drag-and-Drop & Context Menus**
+  - Organize endpoints and HTTP requests into **nested folders** (folders inside folders) with inline breadcrumb paths (`/folder/subfolder/name`).
+  - Cross-platform pointer-based **drag and drop** (works smoothly on macOS, Windows, Linux & Web) to reorder items, move requests/endpoints into folders, or move folders into other folders and back to root.
+  - **Right-click context menus** on the HTTP Client sidebar (empty panel, folders, requests, and examples) and on open request tabs (`Delete` / `Delete All Tabs`).
+  - Import endpoints or HTTP requests from **Postman Collections** or **cURL commands**, and export via the **Export JSON** modal with custom filename and native OS **Save Location** picker.
 - **Dynamic Routing & Multiple Response Rules**
   - Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, and `ANY`, including path parameters (`/users/:id`) and wildcards (`/files/*`).
   - Define multiple response rules per endpoint evaluated by **Priority** (`#1` highest) with an optional **Default Fallback** rule.
@@ -25,17 +25,40 @@ A local-first **Web & Cross-Platform Desktop (macOS, Windows & Linux) Mock API S
   - Configure custom HTTP status codes, response headers, and response bodies (with built-in JSON formatting).
   - Optional **Simulate Delay** (`0–30000 ms`, disabled by default) per rule.
 - **Built-in HTTP Client**
-  - Switch between **Mock Server** and **HTTP Client** workspaces directly from the navbar.
-  - Save and organize requests into folders, or paste a `cURL` command into the URL bar to auto-fill method, URL, params, auth, headers, and body.
-  - Supports **Auth** (`None`, `Bearer Token`, `Basic Auth`), **Body** (`none`, `json`, `raw`, `x-www-form-urlencoded`), and **Environments** with `{{variable}}` interpolation (including `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$guid}}`).
-  - Run **Pre-request** and **Test Scripts** (`pm.test`, `pm.expect`, `pm.environment`, `console.log`) and view response body, headers, test results, and console logs.
-  - **Save as Mock Example**: convert any live HTTP Client response directly into a Mock Endpoint & Response Rule.
+  - Switch between **Mock API Share** and **HTTP Client** workspaces directly from the navbar menu.
+  - **Multi-Tab Workspace** with unsaved-changes confirmation (`Save & Close`, `Don't Save`, `Cancel`) when closing modified tabs, plus `Ctrl + S` / `Cmd + S` quick save in both **HTTP Client** and **Mock API Share**.
+  - Paste a `cURL` command into the URL bar to auto-fill method, URL, params, auth, headers, and body, or open the resizable right-hand **cURL Snippet** panel (auto-closes when dragged narrow).
+  - Drag and drop the Response panel header to dock it on the **right** (side-by-side) or **bottom**, and resize all panels freely.
+  - Supports **Auth** (`None`, `Bearer Token`, `Basic Auth`), **Body** (`none`, `json`, `raw`, `x-www-form-urlencoded`), and **Environments** with `{{variable}}` color highlighting (blue/red), `{` / `{{` autocomplete suggestions, and hover value tooltips across URL, Params, Headers, Auth, and Request Body (plus `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$guid}}`).
+  - **JSON Beautifier & Folding**: syntax-highlighted JSON editor & viewer with line numbers, in-response search, `Pretty JSON / Raw` toggle, and collapsible/expandable `{...}` / `[...]` blocks.
+  - Run **Before Request** and **Test Scripts** (`pm.test`, `pm.expect`, `pm.environment`, `console.log`) and inspect response body, headers, test results, and console logs.
+  - **Examples Workflow**: one-click **Save as Example** from live responses, expandable tree-view examples under each request (with rename & delete), open examples in their own tab, and **Save as Mock Example** to convert any example into a local Mock Endpoint & Rule.
 - **Built-in Tester & Live Request Logs**
   - Test mock endpoints directly from the dashboard with **Test Request** (supports `none`, `JSON`, `raw (Text)`, and `x-www-form-urlencoded`, auto-saving unsaved rule edits).
-  - Inspect incoming mock requests and HTTP Client traffic in real time via **Live Logs** (Server-Sent Events).
-- **Configurable Port & Interactive Guide**
-  - Update the server port from the **Settings** modal in the top-right corner (persisted for both Web and Desktop).
+  - Inspect incoming mock requests and HTTP Client traffic in real time via **Live Logs** (Server-Sent Events) with a resizable split between the log list and details pane.
+  - **Configurable Log Storage & Auto-Retention**: Choose between persistent **SQLite** or **In-Memory** (RAM-only, cleared on exit) log storage, set **Max Logs Kept** (`100` / `200` / `500` / `1000` per project and mode) and **Auto-Retention** (`By max count`, `1`, `3`, `7`, or `30` days), with automatic 64 KB body truncation and SQLite `VACUUM` when clearing logs.
+- **Light & Dark Mode, Configurable Port & Interactive Guide**
+  - Toggle between **Light Mode** and **Dark Mode** from the navbar (persisted in `localStorage`).
+  - Configure the server port, Default Pass-through URL, and Live Logs storage/retention from the **Settings** modal in the top-right corner (persisted for both Web and Desktop).
   - Built-in interactive spotlight tour for first-time users (re-openable via the `?` button).
+
+---
+
+## Comparison with Similar Tools
+
+| Feature | **MockShare** | **Postman** | **Insomnia** | **Hoppscotch** | **Mockoon** |
+| --- | --- | --- | --- | --- | --- |
+| **Account / Login Required** | **No** (100% local-first) | Yes (cloud-first) | Optional / pushed | Optional | No |
+| **Desktop Tech & Size** | **Tauri v2 (Rust), ~3–6 MB** | Electron (~150–300+ MB) | Electron (~150+ MB) | Tauri / Web | Electron (~100+ MB) |
+| **Local Mock API Server** | **Yes** (unlimited projects & routes) | Cloud mock (limited on free plan) | Limited / plugin | No | **Yes** |
+| **Conditional Multiple Responses** | **Yes** (headers, query, JSON path, regex, priority) | Example-based matching | No | No | **Yes** |
+| **Pass-Through Proxying** | **Yes** (per-endpoint & project fallback) | No | No | No | **Yes** |
+| **Built-in HTTP Client & Scripts** | **Yes** (`pm.*` scripts, envs, multi-tab, cURL) | **Yes** | **Yes** | **Yes** | No |
+| **Save Response → Example → Mock** | **Yes** (one-click pipeline) | Mock via cloud server | No | No | Manual |
+| **LAN / Wi-Fi Sharing** | **Yes** (auto local IP + step-by-step guide) | Cloud URL only | No | No | Manual IP |
+| **Real-Time Live Logs (SSE)** | **Yes** (Mock & HTTP Client separated) | Console only | Timeline | No | **Yes** |
+| **Postman / cURL Import & Export** | **Yes** (Postman v2.1 & cURL) | Native | **Yes** | **Yes** | Partial (OpenAPI) |
+| **Open Source (Non-Commercial)** | **Yes** (PolyForm Noncommercial) | Proprietary | Open-core | **Yes** (MIT) | **Yes** (MIT) |
 
 ---
 
@@ -98,7 +121,9 @@ mockshare/
 ├── client/                 # React + Vite frontend
 │   ├── src/
 │   │   ├── components/     # Feature & modal components
-│   │   └── components/ui/  # Reusable UI primitives (Button, Input, Dropdown, Dialog, etc.)
+│   │   ├── components/ui/  # Reusable UI primitives (Button, Input, EnvInput, JsonCode, Dialog, etc.)
+│   │   ├── hooks/          # Custom hooks (e.g. pointer-based sidebar DnD)
+│   │   └── utils/          # Postman/cURL converters, folder tree, pm script runner
 │   └── vite.config.ts
 ├── server/                 # Hono API & mock engine
 │   └── src/
@@ -177,8 +202,8 @@ npm run tauri:dev
 ### Build Desktop Installers Locally
 
 ```bash
-# macOS (.app & .dmg)
-npm run mac:build
+# macOS (.app & .dmg — use CI=true if DMG Finder AppleScript hangs)
+CI=true npm run mac:build
 
 # Windows (.exe NSIS & .msi — run on Windows)
 npm run win:build

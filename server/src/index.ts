@@ -590,22 +590,25 @@ app.patch('/api/projects/:projectId/folders/rename', async (c) => {
   }
 
   const body = await c.req.json().catch(() => null);
-  const oldName = typeof body?.oldName === 'string' ? body.oldName.trim() : '';
-  const newName = typeof body?.newName === 'string' ? body.newName.trim() : '';
+  const oldName = typeof body?.oldName === 'string' ? body.oldName.trim().replace(/^\/+|\/+$/g, '') : '';
+  const newName = typeof body?.newName === 'string' ? body.newName.trim().replace(/^\/+|\/+$/g, '') : '';
   if (!oldName || !newName) {
     return c.json({ error: 'Both oldName and newName are required' }, 400);
   }
+  if (oldName === newName) {
+    return c.json({ renamed: true, oldName, newName });
+  }
 
-  db.prepare('UPDATE folders SET name = ? WHERE project_id = ? AND name = ?').run(
-    newName,
-    projectId,
-    oldName
-  );
-  db.prepare('UPDATE endpoints SET folder = ? WHERE project_id = ? AND folder = ?').run(
-    newName,
-    projectId,
-    oldName
-  );
+  const oldPrefix = `${oldName}/`;
+  const oldLen = Array.from(oldName).length;
+  const prefixLen = Array.from(oldPrefix).length;
+
+  db.prepare(
+    'UPDATE OR IGNORE folders SET name = ? || substr(name, ?) WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)'
+  ).run(newName, oldLen + 1, projectId, oldName, prefixLen, oldPrefix);
+  db.prepare(
+    'UPDATE endpoints SET folder = ? || substr(folder, ?) WHERE project_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)'
+  ).run(newName, oldLen + 1, projectId, oldName, prefixLen, oldPrefix);
   return c.json({ renamed: true, oldName, newName });
 });
 
@@ -617,15 +620,23 @@ app.delete('/api/projects/:projectId/folders', async (c) => {
   }
 
   const body = await c.req.json().catch(() => null);
-  const folderName = typeof body?.folderName === 'string' ? body.folderName.trim() : '';
+  const folderName =
+    typeof body?.folderName === 'string' ? body.folderName.trim().replace(/^\/+|\/+$/g, '') : '';
   if (!folderName) {
     return c.json({ error: 'folderName is required' }, 400);
   }
 
-  db.prepare('DELETE FROM folders WHERE project_id = ? AND name = ?').run(projectId, folderName);
+  const prefix = `${folderName}/`;
+  const prefixLen = Array.from(prefix).length;
+
+  db.prepare(
+    'DELETE FROM folders WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)'
+  ).run(projectId, folderName, prefixLen, prefix);
   const info = db
-    .prepare('DELETE FROM endpoints WHERE project_id = ? AND folder = ?')
-    .run(projectId, folderName);
+    .prepare(
+      'DELETE FROM endpoints WHERE project_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)'
+    )
+    .run(projectId, folderName, prefixLen, prefix);
   return c.json({ deleted: true, deletedEndpoints: info.changes });
 });
 
@@ -1284,6 +1295,98 @@ app.delete('/api/http-requests/:requestId', (c) => {
   return c.json({ deleted: true });
 });
 
+function parseHeadersJson(raw: unknown): Record<string, string> {
+  try {
+    const parsed = JSON.parse(String(raw || '{}'));
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function mapHttpExample(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    httpRequestId: String(row.http_request_id),
+    projectId: String(row.project_id),
+    name: String(row.name),
+    method: String(row.method),
+    url: String(row.url),
+    requestHeaders: parseHeadersJson(row.request_headers),
+    requestBody: String(row.request_body ?? ''),
+    statusCode: Number(row.status_code ?? 200),
+    statusText: String(row.status_text ?? 'OK'),
+    responseHeaders: parseHeadersJson(row.response_headers),
+    responseBody: String(row.response_body ?? ''),
+    createdAt: String(row.created_at),
+  };
+}
+
+app.get('/api/projects/:projectId/http-examples', (c) => {
+  const userId = c.get('userId');
+  const projectId = c.req.param('projectId');
+  if (!getOwnedProject(projectId, userId)) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+  const rows = db
+    .prepare('SELECT * FROM http_examples WHERE project_id = ? ORDER BY created_at ASC')
+    .all(projectId) as Record<string, unknown>[];
+  return c.json(rows.map(mapHttpExample));
+});
+
+app.post('/api/http-requests/:requestId/examples', async (c) => {
+  const userId = c.get('userId');
+  const requestId = c.req.param('requestId');
+  const reqRow = db
+    .prepare(
+      'SELECT r.* FROM http_requests r JOIN projects p ON p.id = r.project_id WHERE r.id = ? AND p.owner_id = ?'
+    )
+    .get(requestId, userId) as Record<string, unknown> | undefined;
+  if (!reqRow) {
+    return c.json({ error: 'HTTP request not found' }, 404);
+  }
+  const body = await c.req.json().catch(() => null);
+  const name = typeof body?.name === 'string' && body.name.trim() ? body.name.trim() : 'Example';
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO http_examples (id, http_request_id, project_id, name, method, url, request_headers, request_body, status_code, status_text, response_headers, response_body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(
+    id,
+    requestId,
+    String(reqRow.project_id),
+    name,
+    typeof body?.method === 'string' ? body.method : String(reqRow.method),
+    typeof body?.url === 'string' ? body.url : String(reqRow.url),
+    JSON.stringify(body?.requestHeaders ?? {}),
+    typeof body?.requestBody === 'string' ? body.requestBody : '',
+    typeof body?.statusCode === 'number' ? body.statusCode : 200,
+    typeof body?.statusText === 'string' ? body.statusText : 'OK',
+    JSON.stringify(body?.responseHeaders ?? {}),
+    typeof body?.responseBody === 'string' ? body.responseBody : '',
+    now
+  );
+  const created = db.prepare('SELECT * FROM http_examples WHERE id = ?').get(id) as Record<
+    string,
+    unknown
+  >;
+  return c.json(mapHttpExample(created), 201);
+});
+
+app.delete('/api/http-examples/:exampleId', (c) => {
+  const userId = c.get('userId');
+  const exampleId = c.req.param('exampleId');
+  const info = db
+    .prepare(
+      'DELETE FROM http_examples WHERE id = ? AND project_id IN (SELECT id FROM projects WHERE owner_id = ?)'
+    )
+    .run(exampleId, userId);
+  if (info.changes === 0) {
+    return c.json({ error: 'Example not found' }, 404);
+  }
+  return c.json({ deleted: true });
+});
+
 app.put('/api/projects/:projectId/http-requests/reorder', async (c) => {
   const userId = c.get('userId');
   const projectId = c.req.param('projectId');
@@ -1349,21 +1452,24 @@ app.patch('/api/projects/:projectId/http-folders/rename', async (c) => {
     return c.json({ error: 'Project not found' }, 404);
   }
   const body = await c.req.json().catch(() => null);
-  const oldName = typeof body?.oldName === 'string' ? body.oldName.trim() : '';
-  const newName = typeof body?.newName === 'string' ? body.newName.trim() : '';
+  const oldName = typeof body?.oldName === 'string' ? body.oldName.trim().replace(/^\/+|\/+$/g, '') : '';
+  const newName = typeof body?.newName === 'string' ? body.newName.trim().replace(/^\/+|\/+$/g, '') : '';
   if (!oldName || !newName) {
     return c.json({ error: 'Both oldName and newName are required' }, 400);
   }
-  db.prepare('UPDATE http_folders SET name = ? WHERE project_id = ? AND name = ?').run(
-    newName,
-    projectId,
-    oldName
-  );
-  db.prepare('UPDATE http_requests SET folder = ? WHERE project_id = ? AND folder = ?').run(
-    newName,
-    projectId,
-    oldName
-  );
+  if (oldName === newName) {
+    return c.json({ renamed: true, oldName, newName });
+  }
+  const oldPrefix = `${oldName}/`;
+  const oldLen = Array.from(oldName).length;
+  const prefixLen = Array.from(oldPrefix).length;
+
+  db.prepare(
+    'UPDATE OR IGNORE http_folders SET name = ? || substr(name, ?) WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)'
+  ).run(newName, oldLen + 1, projectId, oldName, prefixLen, oldPrefix);
+  db.prepare(
+    'UPDATE http_requests SET folder = ? || substr(folder, ?) WHERE project_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)'
+  ).run(newName, oldLen + 1, projectId, oldName, prefixLen, oldPrefix);
   return c.json({ renamed: true, oldName, newName });
 });
 
@@ -1374,17 +1480,22 @@ app.delete('/api/projects/:projectId/http-folders', async (c) => {
     return c.json({ error: 'Project not found' }, 404);
   }
   const body = await c.req.json().catch(() => null);
-  const folderName = typeof body?.folderName === 'string' ? body.folderName.trim() : '';
+  const folderName =
+    typeof body?.folderName === 'string' ? body.folderName.trim().replace(/^\/+|\/+$/g, '') : '';
   if (!folderName) {
     return c.json({ error: 'folderName is required' }, 400);
   }
-  db.prepare('DELETE FROM http_folders WHERE project_id = ? AND name = ?').run(
-    projectId,
-    folderName
-  );
+  const prefix = `${folderName}/`;
+  const prefixLen = Array.from(prefix).length;
+
+  db.prepare(
+    'DELETE FROM http_folders WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)'
+  ).run(projectId, folderName, prefixLen, prefix);
   const info = db
-    .prepare('DELETE FROM http_requests WHERE project_id = ? AND folder = ?')
-    .run(projectId, folderName);
+    .prepare(
+      'DELETE FROM http_requests WHERE project_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)'
+    )
+    .run(projectId, folderName, prefixLen, prefix);
   return c.json({ deleted: true, deletedRequests: info.changes });
 });
 

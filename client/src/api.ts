@@ -1,6 +1,7 @@
 import type {
   Endpoint,
   Environment,
+  HttpExample,
   HttpExecuteResponse,
   HttpMethod,
   Project,
@@ -243,4 +244,26 @@ export const api = {
         body: JSON.stringify({ folderName }),
       }
     ),
+  listHttpExamples: (projectId: string) =>
+    request<HttpExample[]>(`/api/projects/${projectId}/http-examples`),
+  createHttpExample: (
+    requestId: string,
+    data: {
+      name: string;
+      method: string;
+      url: string;
+      requestHeaders: Record<string, string>;
+      requestBody: string;
+      statusCode: number;
+      statusText: string;
+      responseHeaders: Record<string, string>;
+      responseBody: string;
+    }
+  ) =>
+    request<HttpExample>(`/api/http-requests/${requestId}/examples`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  deleteHttpExample: (exampleId: string) =>
+    request<{ deleted: boolean }>(`/api/http-examples/${exampleId}`, { method: 'DELETE' }),
 };

@@ -26,7 +26,6 @@ interface NavbarProps {
   activeProjectId: string;
   mainTab: 'endpoints' | 'logs';
   workspaceMode: 'mock' | 'http';
-  sidebarOpen: boolean;
   logsCount: number;
   copiedUrl: boolean;
   shareableBaseUrl: string;
@@ -40,7 +39,6 @@ interface NavbarProps {
   onImportHttpPostman?: () => void;
   onExportHttpPostman?: () => void;
   onOpenShareLan?: () => void;
-  onToggleSidebar: () => void;
   onOpenGuide: () => void;
   onOpenSettings: () => void;
   userSlot?: ReactNode;
@@ -52,7 +50,6 @@ export function Navbar({
   activeProjectId,
   mainTab,
   workspaceMode,
-  sidebarOpen,
   logsCount,
   copiedUrl,
   shareableBaseUrl,
@@ -66,7 +63,6 @@ export function Navbar({
   onImportHttpPostman,
   onExportHttpPostman,
   onOpenShareLan,
-  onToggleSidebar,
   onOpenGuide,
   onOpenSettings,
   userSlot,
@@ -127,7 +123,7 @@ export function Navbar({
               >
                 <span className="flex items-center gap-2">
                   <Layers className="h-3.5 w-3.5" />
-                  MockShare
+                  Mock API Share
                 </span>
                 {workspaceMode === 'mock' && <Check className="h-3.5 w-3.5 text-[#247BA0]" />}
               </button>
@@ -151,22 +147,6 @@ export function Navbar({
                 </span>
                 {workspaceMode === 'http' && <Check className="h-3.5 w-3.5 text-[#247BA0]" />}
               </button>
-
-              {workspaceMode === 'mock' && mainTab === 'endpoints' && activeProject && (
-                <>
-                  <div className="my-1.5 border-t border-[#EFECE6]" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggleSidebar();
-                      setMenuOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium text-[#50514F]/80 transition hover:bg-[#F5F5F4]"
-                  >
-                    <span>{sidebarOpen ? 'Hide Endpoints List' : 'Show Endpoints List'}</span>
-                  </button>
-                </>
-              )}
             </div>
           )}
         </div>

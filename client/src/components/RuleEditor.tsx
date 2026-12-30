@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Clock, Loader2, Plus, Save, Trash2 } from 'lucide-react';
 import type {
   BodyCondition,
@@ -171,6 +171,24 @@ export function RuleEditor({ rule, onSave, onDelete, onDraftChange }: RuleEditor
       setSaving(false);
     }
   };
+
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (!savingRef.current) {
+          void handleSaveRef.current();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const totalConditions = matchHeaders.length + matchQuery.length + matchBody.length;
 

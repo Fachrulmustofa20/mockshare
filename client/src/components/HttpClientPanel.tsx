@@ -4,13 +4,16 @@ import {
   CheckCircle2,
   Copy,
   Folder,
+  GripVertical,
   Loader2,
   Play,
   Plus,
   Save,
   Search,
   Sparkles,
+  Terminal,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -19,16 +22,18 @@ import type {
   Environment,
   HttpAuthConfig,
   HttpBodyType,
+  HttpExample,
   HttpExecuteResponse,
   HttpMethod,
   KeyValueItem,
   SavedHttpRequest,
   ScriptTestResult,
 } from '../types';
-import { isCurlCommand, parseCurlCommand } from '../utils/curl';
+import { buildCurlCommand, isCurlCommand, parseCurlCommand } from '../utils/curl';
 import { executePmScript, interpolateVariables } from '../utils/pmScript';
 import { EnvironmentModal } from './EnvironmentModal';
 import { HttpRequestsSidebar } from './HttpRequestsSidebar';
+import { MethodBadge } from './MethodBadge';
 import { SaveMockExampleModal } from './SaveMockExampleModal';
 import { Button } from './ui/Button';
 import { Dropdown } from './ui/Dropdown';
@@ -57,6 +62,29 @@ type ReqTab = 'params' | 'auth' | 'headers' | 'body' | 'scripts';
 type RespTab = 'body' | 'headers' | 'tests' | 'console';
 
 interface TempResponseSnapshot {
+  response: HttpExecuteResponse | null;
+  testResults: ScriptTestResult[];
+  consoleLogs: string[];
+  scriptError: string | null;
+}
+
+interface HttpOpenTab {
+  tabId: string;
+  requestId: string;
+  folder: string;
+  name: string;
+  method: string;
+  url: string;
+  params: KeyValueItem[];
+  headers: KeyValueItem[];
+  auth: HttpAuthConfig;
+  bodyType: HttpBodyType;
+  body: string;
+  preRequestScript: string;
+  testScript: string;
+  reqTab: ReqTab;
+  respTab: RespTab;
+  selectedExampleId: string;
   response: HttpExecuteResponse | null;
   testResults: ScriptTestResult[];
   consoleLogs: string[];
@@ -115,6 +143,8 @@ export function HttpClientPanel({
   const [savedRequests, setSavedRequests] = useState<SavedHttpRequest[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
   const [environments, setEnvironments] = useState<Environment[]>([]);
+  const [openTabs, setOpenTabs] = useState<HttpOpenTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string>('');
   const [activeRequestId, setActiveRequestId] = useState<string>('');
 
   const [folder, setFolder] = useState('');
@@ -143,32 +173,187 @@ export function HttpClientPanel({
   const [respSearch, setRespSearch] = useState('');
   const [copiedResp, setCopiedResp] = useState(false);
   const [envModalOpen, setEnvModalOpen] = useState(false);
-  const [saveMockOpen, setSaveMockOpen] = useState(false);
+  const [examples, setExamples] = useState<HttpExample[]>([]);
+  const [selectedExampleId, setSelectedExampleId] = useState<string>('');
+  const [savingExample, setSavingExample] = useState(false);
+  const [mockTargetExample, setMockTargetExample] = useState<HttpExample | null>(null);
+  const [curlPanelOpen, setCurlPanelOpen] = useState(false);
+  const [curlPanelWidthPx, setCurlPanelWidthPx] = useState(340);
+  const [resizingCurl, setResizingCurl] = useState(false);
+  const [curlResolveEnv, setCurlResolveEnv] = useState(true);
+  const [copiedCurl, setCopiedCurl] = useState(false);
   const [savedMockToast, setSavedMockToast] = useState<string | null>(null);
   const [sidebarWidthPct, setSidebarWidthPct] = useState(22);
   const [requestHeightPct, setRequestHeightPct] = useState(50);
+  const [requestWidthPct, setRequestWidthPct] = useState(50);
+  const [splitLayout, setSplitLayout] = useState<'vertical' | 'horizontal'>('vertical');
+  const [draggingRespPanel, setDraggingRespPanel] = useState(false);
+  const [dragOverDock, setDragOverDock] = useState<'right' | 'bottom' | null>(null);
 
   const mainSplitRef = useRef<HTMLDivElement>(null);
   const reqRespSplitRef = useRef<HTMLDivElement>(null);
 
+  const buildTabFromRequest = (req: SavedHttpRequest, tabId?: string): HttpOpenTab => {
+    const cached = tempResponseCache.get(getTempCacheKey(projectId, req.id));
+    return {
+      tabId: tabId ?? `req:${req.id}`,
+      requestId: req.id,
+      folder: req.folder || '',
+      name: req.name,
+      method: req.method || 'GET',
+      url: req.url || '',
+      params: req.params ?? [],
+      headers: req.headers.length > 0 ? req.headers : [{ key: '', value: '', enabled: true }],
+      auth: req.auth ?? { type: 'none' },
+      bodyType: (req.bodyType as HttpBodyType) || 'none',
+      body: req.body || '',
+      preRequestScript: req.preRequestScript || '',
+      testScript: req.testScript || '',
+      reqTab: 'params',
+      respTab: 'body',
+      selectedExampleId: '',
+      response: cached?.response ?? null,
+      testResults: cached?.testResults ?? [],
+      consoleLogs: cached?.consoleLogs ?? [],
+      scriptError: cached?.scriptError ?? null,
+    };
+  };
+
+  const buildDraftTab = (targetFolder = ''): HttpOpenTab => {
+    const d = emptyDraft();
+    const id = `draft:${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    return {
+      tabId: id,
+      requestId: '',
+      folder: targetFolder,
+      name: d.name,
+      method: d.method,
+      url: d.url,
+      params: d.params,
+      headers: d.headers,
+      auth: d.auth,
+      bodyType: d.bodyType,
+      body: d.body,
+      preRequestScript: d.preRequestScript,
+      testScript: d.testScript,
+      reqTab: 'params',
+      respTab: 'body',
+      selectedExampleId: '',
+      response: null,
+      testResults: [],
+      consoleLogs: [],
+      scriptError: null,
+    };
+  };
+
+  const snapshotCurrentActiveTab = (tabs: HttpOpenTab[]): HttpOpenTab[] => {
+    if (!activeTabId) return tabs;
+    return tabs.map((t) =>
+      t.tabId === activeTabId
+        ? {
+            ...t,
+            requestId: activeRequestId,
+            folder,
+            name,
+            method,
+            url,
+            params,
+            headers,
+            auth,
+            bodyType,
+            body,
+            preRequestScript,
+            testScript,
+            reqTab,
+            respTab,
+            selectedExampleId,
+            response,
+            testResults,
+            consoleLogs,
+            scriptError,
+          }
+        : t
+    );
+  };
+
+  const applyTabToState = (tab: HttpOpenTab) => {
+    setActiveTabId(tab.tabId);
+    setActiveRequestId(tab.requestId);
+    if (projectId) {
+      if (tab.requestId) tempLastRequestByProject.set(projectId, tab.requestId);
+      else tempLastRequestByProject.delete(projectId);
+    }
+    setFolder(tab.folder);
+    setName(tab.name);
+    setMethod(tab.method);
+    setUrl(tab.url);
+    setParams(tab.params);
+    setHeaders(tab.headers);
+    setAuth(tab.auth);
+    setBodyType(tab.bodyType);
+    setBody(tab.body);
+    setPreRequestScript(tab.preRequestScript);
+    setTestScript(tab.testScript);
+    setReqTab(tab.reqTab);
+    setRespTab(tab.respTab);
+    setSelectedExampleId(tab.selectedExampleId);
+    setResponse(tab.response);
+    setTestResults(tab.testResults);
+    setConsoleLogs(tab.consoleLogs);
+    setScriptError(tab.scriptError);
+  };
+
+  const switchToTab = (tabId: string) => {
+    if (tabId === activeTabId) return;
+    const synced = snapshotCurrentActiveTab(openTabs);
+    const target = synced.find((t) => t.tabId === tabId);
+    setOpenTabs(synced);
+    if (target) applyTabToState(target);
+  };
+
+  const closeTab = (tabId: string) => {
+    const synced = snapshotCurrentActiveTab(openTabs);
+    const idx = synced.findIndex((t) => t.tabId === tabId);
+    if (idx < 0) return;
+    const nextTabs = synced.filter((t) => t.tabId !== tabId);
+    setOpenTabs(nextTabs);
+    if (tabId === activeTabId) {
+      if (nextTabs.length === 0) {
+        setActiveTabId('');
+        setActiveRequestId('');
+        setSelectedExampleId('');
+        setResponse(null);
+      } else {
+        const nextTab = nextTabs[Math.min(idx, nextTabs.length - 1)];
+        applyTabToState(nextTab);
+      }
+    }
+  };
+
   const loadWorkspace = async () => {
     if (!projectId) return;
-    const [reqs, folderList, envs] = await Promise.all([
+    const [reqs, folderList, envs, exs] = await Promise.all([
       api.listHttpRequests(projectId),
       api.listHttpFolders(projectId),
       api.listEnvironments(projectId),
+      api.listHttpExamples(projectId),
     ]);
     setSavedRequests(reqs);
     setFolders(folderList);
     setEnvironments(envs);
-    if (reqs.length > 0 && !activeRequestId) {
+    setExamples(exs);
+    if (reqs.length > 0 && openTabs.length === 0 && !activeTabId) {
       const rememberedId = tempLastRequestByProject.get(projectId);
       const target = (rememberedId ? reqs.find((r) => r.id === rememberedId) : null) ?? reqs[0];
-      loadRequestIntoEditor(target);
+      const initialTab = buildTabFromRequest(target);
+      setOpenTabs([initialTab]);
+      applyTabToState(initialTab);
     }
   };
 
   useEffect(() => {
+    setOpenTabs([]);
+    setActiveTabId('');
     setActiveRequestId('');
     const cachedDraft = tempResponseCache.get(getTempCacheKey(projectId, ''));
     setResponse(cachedDraft?.response ?? null);
@@ -185,50 +370,76 @@ export function HttpClientPanel({
   }, [refreshKey]);
 
   const loadRequestIntoEditor = (req: SavedHttpRequest) => {
-    setActiveRequestId(req.id);
-    if (projectId) {
-      tempLastRequestByProject.set(projectId, req.id);
+    const synced = snapshotCurrentActiveTab(openTabs);
+    const existing = synced.find((t) => t.tabId === `req:${req.id}` || (t.requestId === req.id && !t.selectedExampleId));
+    if (existing) {
+      setOpenTabs(synced);
+      applyTabToState(existing);
+      return;
     }
-    setFolder(req.folder || '');
-    setName(req.name);
-    setMethod(req.method || 'GET');
-    setUrl(req.url || '');
-    setParams(req.params ?? []);
-    setHeaders(req.headers.length > 0 ? req.headers : [{ key: '', value: '', enabled: true }]);
-    setAuth(req.auth ?? { type: 'none' });
-    setBodyType((req.bodyType as HttpBodyType) || 'none');
-    setBody(req.body || '');
-    setPreRequestScript(req.preRequestScript || '');
-    setTestScript(req.testScript || '');
-    const cached = tempResponseCache.get(getTempCacheKey(projectId, req.id));
-    setResponse(cached?.response ?? null);
-    setTestResults(cached?.testResults ?? []);
-    setConsoleLogs(cached?.consoleLogs ?? []);
-    setScriptError(cached?.scriptError ?? null);
+    const newTab = buildTabFromRequest(req);
+    setOpenTabs([...synced, newTab]);
+    applyTabToState(newTab);
+  };
+
+  const openExampleInTab = (ex: HttpExample) => {
+    const synced = snapshotCurrentActiveTab(openTabs);
+    const exTabId = `example:${ex.id}`;
+    const existing = synced.find((t) => t.tabId === exTabId);
+    if (existing) {
+      setOpenTabs(synced);
+      applyTabToState(existing);
+      return;
+    }
+    const parentReq = savedRequests.find((r) => r.id === ex.httpRequestId);
+    const headerEntries = Object.entries(ex.requestHeaders ?? {});
+    const inferredBodyType: HttpBodyType = ex.requestBody
+      ? /^\s*[{[]/.test(ex.requestBody)
+        ? 'json'
+        : 'raw'
+      : 'none';
+    const exTab: HttpOpenTab = {
+      tabId: exTabId,
+      requestId: '',
+      folder: parentReq?.folder || '',
+      name: parentReq ? `${parentReq.name} · ${ex.name}` : ex.name,
+      method: ex.method || parentReq?.method || 'GET',
+      url: ex.url || parentReq?.url || '',
+      params: parentReq?.params ?? [],
+      headers:
+        headerEntries.length > 0
+          ? headerEntries.map(([key, value]) => ({ key, value, enabled: true }))
+          : [{ key: '', value: '', enabled: true }],
+      auth: parentReq?.auth ?? { type: 'none' },
+      bodyType: inferredBodyType,
+      body: ex.requestBody || '',
+      preRequestScript: parentReq?.preRequestScript || '',
+      testScript: parentReq?.testScript || '',
+      reqTab: 'body',
+      respTab: 'body',
+      selectedExampleId: ex.id,
+      response: {
+        ok: true,
+        status: ex.statusCode,
+        statusText: ex.statusText,
+        headers: ex.responseHeaders ?? {},
+        body: ex.responseBody ?? '',
+        durationMs: 0,
+        sizeBytes: new Blob([ex.responseBody ?? '']).size,
+      },
+      testResults: [],
+      consoleLogs: [],
+      scriptError: null,
+    };
+    setOpenTabs([...synced, exTab]);
+    applyTabToState(exTab);
   };
 
   const resetToNewDraft = (targetFolder = '') => {
-    const d = emptyDraft();
-    setActiveRequestId('');
-    if (projectId) {
-      tempLastRequestByProject.delete(projectId);
-    }
-    setFolder(targetFolder);
-    setName(d.name);
-    setMethod(d.method);
-    setUrl(d.url);
-    setParams(d.params);
-    setHeaders(d.headers);
-    setAuth(d.auth);
-    setBodyType(d.bodyType);
-    setBody(d.body);
-    setPreRequestScript(d.preRequestScript);
-    setTestScript(d.testScript);
-    const cached = tempResponseCache.get(getTempCacheKey(projectId, ''));
-    setResponse(cached?.response ?? null);
-    setTestResults(cached?.testResults ?? []);
-    setConsoleLogs(cached?.consoleLogs ?? []);
-    setScriptError(cached?.scriptError ?? null);
+    const synced = snapshotCurrentActiveTab(openTabs);
+    const draftTab = buildDraftTab(targetFolder);
+    setOpenTabs([...synced, draftTab]);
+    applyTabToState(draftTab);
   };
 
   const activeEnv = useMemo(
@@ -273,8 +484,8 @@ export function HttpClientPanel({
     }
   };
 
-  const handleSaveRequest = async () => {
-    if (!projectId) return;
+  const handleSaveRequest = async (): Promise<string | null> => {
+    if (!projectId) return null;
     setSavingReq(true);
     try {
       const payload = {
@@ -290,24 +501,69 @@ export function HttpClientPanel({
         preRequestScript,
         testScript,
       };
+      let savedId = activeRequestId;
       if (activeRequestId) {
         const updated = await api.updateHttpRequest(activeRequestId, payload);
         setSavedRequests((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+        setOpenTabs((prev) =>
+          prev.map((t) =>
+            t.tabId === activeTabId
+              ? { ...t, name: updated.name, method: updated.method, folder: updated.folder }
+              : t
+          )
+        );
+        savedId = updated.id;
       } else {
         const created = await api.createHttpRequest(projectId, payload);
         setSavedRequests((prev) => [...prev, created]);
         setActiveRequestId(created.id);
+        setOpenTabs((prev) =>
+          prev.map((t) =>
+            t.tabId === activeTabId
+              ? {
+                  ...t,
+                  requestId: created.id,
+                  name: created.name,
+                  method: created.method,
+                  folder: created.folder,
+                }
+              : t
+          )
+        );
+        savedId = created.id;
       }
       if (folder && !folders.includes(folder)) {
         setFolders((prev) => [...prev, folder].sort((a, b) => a.localeCompare(b)));
       }
+      setSavedMockToast('Saved request');
+      setTimeout(() => setSavedMockToast(null), 2000);
+      return savedId;
     } finally {
       setSavingReq(false);
     }
   };
 
+  const handleSaveRequestRef = useRef(handleSaveRequest);
+  handleSaveRequestRef.current = handleSaveRequest;
+  const canSaveShortcutRef = useRef(false);
+  canSaveShortcutRef.current = openTabs.length > 0 && !savingReq;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (canSaveShortcutRef.current) {
+          void handleSaveRequestRef.current();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const handleSend = async () => {
     setSending(true);
+    setSelectedExampleId('');
     setScriptError(null);
     setTestResults([]);
     setConsoleLogs([]);
@@ -468,9 +724,18 @@ export function HttpClientPanel({
     [folders, savedRequests]
   );
 
+  const activeExample = useMemo(
+    () => examples.find((ex) => ex.id === selectedExampleId) ?? null,
+    [examples, selectedExampleId]
+  );
+
   const passedCount = testResults.filter((t) => t.passed).length;
   const mockCompatibleMethod: HttpMethod = (
-    ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? method : 'ANY'
+    ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(
+      mockTargetExample?.method ?? method
+    )
+      ? (mockTargetExample?.method ?? method)
+      : 'ANY'
   ) as HttpMethod;
 
   return (
@@ -482,8 +747,10 @@ export function HttpClientPanel({
       >
         <HttpRequestsSidebar
         requests={savedRequests}
+        examples={examples}
         folders={existingFolders}
         activeRequestId={activeRequestId}
+        activeExampleId={selectedExampleId}
         environments={environments}
         activeEnvId={activeEnv?.id ?? ''}
         onSelectEnvironment={async (envId) => {
@@ -501,12 +768,25 @@ export function HttpClientPanel({
         }}
         onOpenEnvModal={() => setEnvModalOpen(true)}
         onSelectRequest={loadRequestIntoEditor}
+        onSelectExample={openExampleInTab}
+        onDeleteExample={async (ex) => {
+          await api.deleteHttpExample(ex.id);
+          setExamples((prev) => prev.filter((item) => item.id !== ex.id));
+          if (openTabs.some((t) => t.tabId === `example:${ex.id}`)) {
+            closeTab(`example:${ex.id}`);
+          }
+          if (selectedExampleId === ex.id) setSelectedExampleId('');
+        }}
         onNewRequest={(targetFolder = '') => resetToNewDraft(targetFolder)}
         onDeleteRequest={async (req) => {
           await api.deleteHttpRequest(req.id);
           tempResponseCache.delete(getTempCacheKey(projectId, req.id));
           setSavedRequests((prev) => prev.filter((item) => item.id !== req.id));
-          if (activeRequestId === req.id) resetToNewDraft('');
+          setExamples((prev) => prev.filter((ex) => ex.httpRequestId !== req.id));
+          const removedTabs = openTabs.filter((t) => t.requestId === req.id);
+          for (const t of removedTabs) {
+            closeTab(t.tabId);
+          }
         }}
         onCreateFolder={async (folderName) => {
           await api.createHttpFolder(projectId, folderName);
@@ -555,28 +835,100 @@ export function HttpClientPanel({
 
       {/* Main HTTP Workspace */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Open Request Tabs Bar */}
+        <div className="flex items-center justify-between gap-2 border-b border-[#E7E5E0] bg-[#F5F4F0] px-3 pt-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          {openTabs.map((tab) => {
+            const isActive = tab.tabId === activeTabId;
+            const tabMethod = isActive ? method : tab.method;
+            const tabName = (isActive ? name : tab.name) || 'New HTTP Request';
+            return (
+              <div
+                key={tab.tabId}
+                onClick={() => switchToTab(tab.tabId)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    closeTab(tab.tabId);
+                  }
+                }}
+                className={`group flex max-w-[200px] shrink-0 cursor-pointer items-center gap-1.5 rounded-t-lg border border-b-0 px-2.5 py-1.5 text-xs transition ${
+                  isActive
+                    ? 'border-[#E7E5E0] bg-white font-medium text-[#1C1917] shadow-[0_-1px_2px_rgba(0,0,0,0.02)]'
+                    : 'border-transparent bg-transparent text-[#50514F]/70 hover:bg-[#ECEAE4]/70 hover:text-[#50514F]'
+                }`}
+                title={tabName}
+              >
+                <MethodBadge method={tabMethod} />
+                <span className="truncate text-[11px]">{tabName}</span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeTab(tab.tabId);
+                  }}
+                  aria-label={`Close ${tabName}`}
+                  title="Close tab"
+                  className={`ml-0.5 rounded p-0.5 transition ${
+                    isActive
+                      ? 'text-[#50514F]/55 hover:bg-[#F25F5C]/15 hover:text-[#F25F5C]'
+                      : 'opacity-0 text-[#50514F]/55 hover:bg-[#F25F5C]/15 hover:text-[#F25F5C] group-hover:opacity-100'
+                  }`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => resetToNewDraft('')}
+            title="New Request Tab"
+            aria-label="New Request Tab"
+            className="mb-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#50514F]/65 transition hover:bg-[#E7E5E0] hover:text-[#247BA0]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+          </div>
+          {openTabs.length > 0 && (
+            <div className="mb-1 flex shrink-0 items-center">
+              <Button
+                variant={curlPanelOpen ? 'softBlue' : 'secondary'}
+                size="xs"
+                onClick={() => setCurlPanelOpen((p) => !p)}
+                title="Toggle cURL side panel"
+              >
+                <Terminal className="h-3.5 w-3.5 text-[#247BA0]" />
+                cURL
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {openTabs.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-[#FCFBF9] p-6 text-center">
+            <p className="text-xs text-[#50514F]/65">
+              No HTTP request tabs are open. Select a request from the sidebar or open a new tab.
+            </p>
+            <Button variant="primary" size="xs" onClick={() => resetToNewDraft('')}>
+              <Plus className="h-3.5 w-3.5" /> New HTTP Request
+            </Button>
+          </div>
+        ) : (
+          <>
         {/* Top Request Name & URL Bar */}
         <div className="space-y-2.5 border-b border-[#EFECE6] bg-[#FAF9F6]/60 px-5 py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <div className="flex items-center gap-1.5">
-                <Folder className="h-3.5 w-3.5 shrink-0 text-[#247BA0]" />
-                <Dropdown
-                  ariaLabel="Request Folder"
-                  value={folder}
-                  onChange={setFolder}
-                  triggerClassName="max-w-[150px] bg-white text-xs"
-                  options={[
-                    { value: '', label: 'No Folder' },
-                    ...existingFolders.map((f) => ({ value: f, label: f })),
-                  ]}
-                />
-              </div>
+            <div className="flex min-w-0 flex-1 items-center gap-0.5">
+              <Folder className="mr-1 h-3.5 w-3.5 shrink-0 text-[#247BA0]" />
+              <span className="max-w-[280px] truncate font-mono text-xs text-[#50514F]/65 select-none">
+                {folder ? `/${folder}/` : '/'}
+              </span>
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Request name"
-                className="max-w-sm flex-1 border-transparent bg-transparent px-1.5 py-1 text-sm font-semibold hover:border-[#E2DFD7] focus:border-[#247BA0] focus:bg-white"
+                className="min-w-[140px] max-w-sm flex-1 border-transparent bg-transparent px-1 py-0.5 text-xs font-semibold text-[#1C1917] hover:border-[#E2DFD7] focus:border-[#247BA0] focus:bg-white"
               />
             </div>
             {savedMockToast && (
@@ -664,12 +1016,26 @@ export function HttpClientPanel({
         </div>
 
         {/* Request Config + Response Split */}
-        <div ref={reqRespSplitRef} className="flex flex-1 flex-col overflow-hidden">
+        <div
+          ref={reqRespSplitRef}
+          className={`relative flex flex-1 flex-col overflow-hidden ${
+            splitLayout === 'horizontal' ? 'md:flex-row' : ''
+          }`}
+        >
           {/* Request Tabs */}
           <div
             data-tour="http-request-tabs"
-            style={{ '--http-req-height': `${requestHeightPct}%` } as React.CSSProperties}
-            className="flex min-h-[160px] shrink-0 flex-col overflow-hidden md:h-[var(--http-req-height)]"
+            style={
+              {
+                '--http-req-width': `${requestWidthPct}%`,
+                '--http-req-height': `${requestHeightPct}%`,
+              } as React.CSSProperties
+            }
+            className={`flex min-h-[160px] shrink-0 flex-col overflow-hidden ${
+              splitLayout === 'horizontal'
+                ? 'md:min-w-[260px] md:w-[var(--http-req-width)]'
+                : 'md:h-[var(--http-req-height)]'
+            }`}
           >
             <div className="flex items-center gap-1 border-b border-[#EFECE6] bg-[#FAF9F6] px-5 pt-2">
               {(
@@ -752,25 +1118,28 @@ export function HttpClientPanel({
                         <label className="mb-1.5 block text-xs font-medium text-[#50514F]">
                           Username
                         </label>
-                        <Input
+                        <EnvInput
                           value={auth.username ?? ''}
+                          envVars={envVarsMap}
                           onChange={(e) =>
                             setAuth((prev) => ({ ...prev, username: e.target.value }))
                           }
-                          className="w-full text-xs"
+                          placeholder="{{username}}"
+                          wrapperClassName="w-full"
                         />
                       </div>
                       <div>
                         <label className="mb-1.5 block text-xs font-medium text-[#50514F]">
                           Password
                         </label>
-                        <Input
-                          type="password"
+                        <EnvInput
                           value={auth.password ?? ''}
+                          envVars={envVarsMap}
                           onChange={(e) =>
                             setAuth((prev) => ({ ...prev, password: e.target.value }))
                           }
-                          className="w-full text-xs"
+                          placeholder="{{password}}"
+                          wrapperClassName="w-full"
                         />
                       </div>
                     </div>
@@ -823,6 +1192,7 @@ export function HttpClientPanel({
                       value={body}
                       onChange={setBody}
                       highlightJson={bodyType === 'json'}
+                      envVars={envVarsMap}
                       placeholder={
                         bodyType === 'json' ? '{\n  "key": "value"\n}' : 'Enter request body...'
                       }
@@ -935,18 +1305,32 @@ export function HttpClientPanel({
           {/* Response Viewer */}
           <ResizeHandle
             containerRef={reqRespSplitRef}
-            direction="vertical"
+            direction={splitLayout === 'horizontal' ? 'horizontal' : 'vertical'}
             minPct={22}
             maxPct={78}
             breakpoint="md"
-            onResize={setRequestHeightPct}
+            onResize={splitLayout === 'horizontal' ? setRequestWidthPct : setRequestHeightPct}
           />
           <div
             data-tour="http-response-pane"
-            className="flex min-h-[140px] flex-1 flex-col overflow-hidden bg-[#FCFBF9]"
+            className="flex min-h-[140px] min-w-0 flex-1 flex-col overflow-hidden bg-[#FCFBF9]"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE6] bg-white px-5 py-2">
+            <div
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData('application/x-mockshare-resp-panel', '1');
+                e.dataTransfer.effectAllowed = 'move';
+                setDraggingRespPanel(true);
+              }}
+              onDragEnd={() => {
+                setDraggingRespPanel(false);
+                setDragOverDock(null);
+              }}
+              title="Drag to dock Response panel on the right or bottom"
+              className="flex cursor-grab flex-wrap items-center justify-between gap-2 border-b border-[#EFECE6] bg-white px-4 py-2 active:cursor-grabbing"
+            >
               <div className="flex items-center gap-1">
+                <GripVertical className="mr-0.5 hidden h-3.5 w-3.5 shrink-0 text-[#50514F]/35 md:block" />
                 {(
                   [
                     ['body', 'Response Body'],
@@ -970,34 +1354,96 @@ export function HttpClientPanel({
                 ))}
               </div>
 
-              {response && (
-                <div className="flex items-center gap-3">
-                  <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
-                    <span
-                      className={`rounded px-2 py-0.5 font-semibold ${
-                        response.ok && response.status < 400
-                          ? 'bg-[#70C1B3]/20 text-[#265C53]'
-                          : 'bg-[#F25F5C]/15 text-[#B8322F]'
-                      }`}
-                    >
-                      {response.ok ? `${response.status} ${response.statusText}` : 'ERROR'}
-                    </span>
-                    <span className="text-[#50514F]/70">{response.durationMs}ms</span>
-                    <span className="text-[#50514F]/70">{formatBytes(response.sizeBytes)}</span>
-                  </div>
+              <div className="flex items-center gap-2">
+                {response && (
+                  <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
+                      <span
+                        className={`rounded px-2 py-0.5 font-semibold ${
+                          response.ok && response.status < 400
+                            ? 'bg-[#70C1B3]/20 text-[#265C53]'
+                            : 'bg-[#F25F5C]/15 text-[#B8322F]'
+                        }`}
+                      >
+                        {response.ok ? `${response.status} ${response.statusText}` : 'ERROR'}
+                      </span>
+                      <span className="text-[#50514F]/70">{response.durationMs}ms</span>
+                      <span className="text-[#50514F]/70">{formatBytes(response.sizeBytes)}</span>
+                    </div>
 
-                  {response.ok && (
-                    <Button
-                      variant="primary"
-                      size="xs"
-                      onClick={() => setSaveMockOpen(true)}
-                      title="Save this response as a local mock endpoint & rule"
-                    >
-                      <BookmarkPlus className="h-3.5 w-3.5" /> Save as Mock Example
-                    </Button>
-                  )}
-                </div>
-              )}
+                    {response.ok && selectedExampleId && activeExample ? (
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        onClick={() => setMockTargetExample(activeExample)}
+                        title="Create a local Mock API Share endpoint & rule from this example"
+                      >
+                        <BookmarkPlus className="h-3.5 w-3.5" /> Save as Mock Example
+                      </Button>
+                    ) : response.ok ? (
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        disabled={savingExample}
+                        onClick={async () => {
+                          if (!response || savingExample) return;
+                          setSavingExample(true);
+                          try {
+                            let reqId = activeRequestId;
+                            if (!reqId) {
+                              reqId = (await handleSaveRequest()) ?? '';
+                            }
+                            if (!reqId) return;
+                            const baseName = `${response.status} ${response.statusText || 'Response'}`.trim();
+                            const existingCount = examples.filter(
+                              (ex) =>
+                                ex.httpRequestId === reqId &&
+                                (ex.name === baseName || ex.name.startsWith(`${baseName} (`))
+                            ).length;
+                            const exampleName =
+                              existingCount > 0 ? `${baseName} (${existingCount + 1})` : baseName;
+                            const resolvedHeaders: Record<string, string> = {};
+                            for (const h of headers) {
+                              if (h.enabled && h.key.trim()) {
+                                resolvedHeaders[h.key.trim()] = interpolateVariables(
+                                  h.value,
+                                  envVarsMap
+                                );
+                              }
+                            }
+                            const created = await api.createHttpExample(reqId, {
+                              name: exampleName,
+                              method,
+                              url: interpolateVariables(url, envVarsMap),
+                              requestHeaders: resolvedHeaders,
+                              requestBody:
+                                bodyType === 'none' ? '' : interpolateVariables(body, envVarsMap),
+                              statusCode: response.status,
+                              statusText: response.statusText,
+                              responseHeaders: response.headers,
+                              responseBody: response.body,
+                            });
+                            setExamples((prev) => [...prev, created]);
+                            setSelectedExampleId(created.id);
+                            setSavedMockToast(`Saved example: ${created.name}`);
+                            setTimeout(() => setSavedMockToast(null), 3500);
+                          } finally {
+                            setSavingExample(false);
+                          }
+                        }}
+                        title="Save this request and response as a reusable Example"
+                      >
+                        {savingExample ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <BookmarkPlus className="h-3.5 w-3.5" />
+                        )}
+                        {savingExample ? 'Saving...' : 'Save as Example'}
+                      </Button>
+                    ) : null}
+                  </div>
+                )}
+              </div>
             </div>
 
             {scriptError && (
@@ -1107,8 +1553,187 @@ export function HttpClientPanel({
               )}
             </div>
           </div>
+
+          {draggingRespPanel && (
+            <>
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverDock !== 'right') setDragOverDock('right');
+                }}
+                onDragLeave={() => setDragOverDock((prev) => (prev === 'right' ? null : prev))}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setSplitLayout('horizontal');
+                  setDraggingRespPanel(false);
+                  setDragOverDock(null);
+                }}
+                className={`hidden md:flex absolute inset-y-2 right-2 z-40 w-1/3 items-center justify-center rounded-xl border-2 border-dashed transition ${
+                  dragOverDock === 'right'
+                    ? 'border-[#247BA0] bg-[#247BA0]/15 text-[#247BA0]'
+                    : 'border-[#247BA0]/45 bg-white/80 text-[#50514F]/70'
+                }`}
+              >
+                <span className="rounded-lg bg-white/95 px-3 py-1.5 text-xs font-semibold shadow-sm">
+                  Drop here to place on Right
+                </span>
+              </div>
+
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverDock !== 'bottom') setDragOverDock('bottom');
+                }}
+                onDragLeave={() => setDragOverDock((prev) => (prev === 'bottom' ? null : prev))}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setSplitLayout('vertical');
+                  setDraggingRespPanel(false);
+                  setDragOverDock(null);
+                }}
+                className={`hidden md:flex absolute inset-x-2 bottom-2 z-40 h-28 items-center justify-center rounded-xl border-2 border-dashed transition ${
+                  dragOverDock === 'bottom'
+                    ? 'border-[#247BA0] bg-[#247BA0]/15 text-[#247BA0]'
+                    : 'border-[#247BA0]/45 bg-white/80 text-[#50514F]/70'
+                }`}
+              >
+                <span className="rounded-lg bg-white/95 px-3 py-1.5 text-xs font-semibold shadow-sm">
+                  Drop here to place at Bottom
+                </span>
+              </div>
+            </>
+          )}
         </div>
+          </>
+        )}
       </div>
+
+      {curlPanelOpen && openTabs.length > 0 && (() => {
+        const resolve = (s: string) =>
+          curlResolveEnv ? interpolateVariables(s, envVarsMap) : s;
+        const curlText = buildCurlCommand({
+          method,
+          url: resolve(url),
+          params: params.map((p) => ({ ...p, key: resolve(p.key), value: resolve(p.value) })),
+          headers: headers.map((h) => ({ ...h, key: resolve(h.key), value: resolve(h.value) })),
+          auth:
+            auth.type === 'bearer'
+              ? { ...auth, token: resolve(auth.token ?? '') }
+              : auth.type === 'basic'
+                ? {
+                    ...auth,
+                    username: resolve(auth.username ?? ''),
+                    password: resolve(auth.password ?? ''),
+                  }
+                : auth,
+          bodyType,
+          body: resolve(body),
+        });
+        return (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize cURL panel"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                const startX = e.clientX;
+                const startWidth = curlPanelWidthPx;
+                setResizingCurl(true);
+                const prevCursor = document.body.style.cursor;
+                const prevSelect = document.body.style.userSelect;
+                document.body.style.cursor = 'col-resize';
+                document.body.style.userSelect = 'none';
+
+                const onMove = (ev: PointerEvent) => {
+                  const nextWidth = startWidth + (startX - ev.clientX);
+                  if (nextWidth < 160) {
+                    setCurlPanelOpen(false);
+                    setCurlPanelWidthPx(340);
+                    cleanup();
+                    return;
+                  }
+                  const maxW = Math.max(360, Math.floor((mainSplitRef.current?.clientWidth ?? 900) * 0.55));
+                  setCurlPanelWidthPx(Math.min(maxW, nextWidth));
+                };
+
+                const cleanup = () => {
+                  setResizingCurl(false);
+                  document.body.style.cursor = prevCursor;
+                  document.body.style.userSelect = prevSelect;
+                  window.removeEventListener('pointermove', onMove);
+                  window.removeEventListener('pointerup', cleanup);
+                };
+
+                window.addEventListener('pointermove', onMove);
+                window.addEventListener('pointerup', cleanup);
+              }}
+              className="group relative hidden shrink-0 cursor-col-resize select-none md:block"
+            >
+              <div
+                className={`h-full w-px transition-colors ${
+                  resizingCurl ? 'bg-[#247BA0]' : 'bg-[#E7E5E0] group-hover:bg-[#247BA0]'
+                }`}
+              />
+              <div className="absolute inset-y-0 -left-1.5 w-3" />
+            </div>
+
+            <aside
+              style={{ '--curl-panel-width': `${curlPanelWidthPx}px` } as React.CSSProperties}
+              className="flex max-h-72 w-full shrink-0 flex-col overflow-hidden border-t border-[#E7E5E0] bg-[#FAF9F6] md:max-h-none md:w-[var(--curl-panel-width)] md:border-t-0"
+            >
+            <div className="flex items-center justify-between border-b border-[#EFECE6] bg-white px-3.5 py-2.5">
+              <div className="flex items-center gap-1.5">
+                <Terminal className="h-3.5 w-3.5 text-[#247BA0]" />
+                <span className="text-xs font-semibold text-[#50514F]">cURL Snippet</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCurlPanelOpen(false)}
+                title="Close cURL panel"
+                aria-label="Close cURL panel"
+                className="rounded p-1 text-[#50514F]/60 transition hover:bg-[#F5F5F4] hover:text-[#50514F]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-b border-[#EFECE6] px-3.5 py-2">
+              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-[#50514F]/80">
+                <input
+                  type="checkbox"
+                  checked={curlResolveEnv}
+                  onChange={(e) => setCurlResolveEnv(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded accent-[#247BA0]"
+                />
+                Resolve env vars
+              </label>
+              <Button
+                type="button"
+                variant="primary"
+                size="xs"
+                onClick={() => {
+                  navigator.clipboard.writeText(curlText);
+                  setCopiedCurl(true);
+                  setTimeout(() => setCopiedCurl(false), 1800);
+                }}
+              >
+                {copiedCurl ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                {copiedCurl ? 'Copied!' : 'Copy'}
+              </Button>
+            </div>
+
+            <div className="flex-1 overflow-auto p-3.5">
+              <pre className="whitespace-pre-wrap break-all rounded-xl border border-[#E7E5E0] bg-white p-3 font-mono text-[11px] leading-relaxed text-[#1C1917]">
+                {curlText}
+              </pre>
+            </div>
+          </aside>
+          </>
+        );
+      })()}
 
       <EnvironmentModal
         open={envModalOpen}
@@ -1138,13 +1763,13 @@ export function HttpClientPanel({
         }}
       />
 
-      {response && (
+      {mockTargetExample && (
         <SaveMockExampleModal
-          open={saveMockOpen}
+          open={Boolean(mockTargetExample)}
           initialMethod={mockCompatibleMethod}
-          initialPath={extractPathFromRawUrl(interpolateVariables(url, envVarsMap))}
-          initialStatus={response.status}
-          onClose={() => setSaveMockOpen(false)}
+          initialPath={extractPathFromRawUrl(mockTargetExample.url)}
+          initialStatus={mockTargetExample.statusCode}
+          onClose={() => setMockTargetExample(null)}
           onSave={async ({ method: mockMethod, path, endpointName, ruleName, isDefault }) => {
             await onSaveAsMock({
               method: mockMethod,
@@ -1152,9 +1777,9 @@ export function HttpClientPanel({
               endpointName,
               ruleName,
               isDefault,
-              statusCode: response.status,
-              responseHeaders: response.headers,
-              responseBody: response.body,
+              statusCode: mockTargetExample.statusCode,
+              responseHeaders: mockTargetExample.responseHeaders,
+              responseBody: mockTargetExample.responseBody,
             });
             setSavedMockToast(`Saved to mock: ${mockMethod} ${path}`);
             setTimeout(() => setSavedMockToast(null), 3500);
@@ -1191,13 +1816,14 @@ function KeyValueEditor({
             }
             className="h-3.5 w-3.5 rounded accent-[#247BA0]"
           />
-          <Input
+          <EnvInput
             value={row.key}
+            envVars={envVars}
             onChange={(e) =>
               onChange(rows.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item)))
             }
             placeholder={keyPlaceholder}
-            className="flex-1 font-mono text-xs"
+            wrapperClassName="flex-1"
           />
           <EnvInput
             value={row.value}

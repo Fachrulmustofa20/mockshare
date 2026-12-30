@@ -348,3 +348,53 @@ export function toMockMethod(method: string): HttpMethod {
   const upper = method.toUpperCase() as HttpMethod;
   return VALID_MOCK_METHODS.has(upper) ? upper : 'ANY';
 }
+
+function shellEscapeSingle(val: string): string {
+  return `'${val.replace(/'/g, `'\\''`)}'`;
+}
+
+export function buildCurlCommand(opts: {
+  method: string;
+  url: string;
+  params?: KeyValueItem[];
+  headers?: KeyValueItem[];
+  auth?: HttpAuthConfig;
+  bodyType?: HttpBodyType;
+  body?: string;
+}): string {
+  const method = (opts.method || 'GET').toUpperCase();
+  let finalUrl = (opts.url || '').trim();
+  const activeParams = (opts.params ?? []).filter((p) => p.enabled && p.key.trim());
+  if (activeParams.length > 0 && finalUrl) {
+    const qs = activeParams
+      .map((p) => `${encodeURIComponent(p.key.trim())}=${encodeURIComponent(p.value)}`)
+      .join('&');
+    finalUrl += (finalUrl.includes('?') ? '&' : '?') + qs;
+  }
+
+  const headerLines: string[] = [];
+  let hasAuthHeader = false;
+  for (const h of opts.headers ?? []) {
+    if (!h.enabled || !h.key.trim()) continue;
+    if (h.key.trim().toLowerCase() === 'authorization') hasAuthHeader = true;
+    headerLines.push(`--header ${shellEscapeSingle(`${h.key.trim()}: ${h.value}`)}`);
+  }
+
+  if (!hasAuthHeader && opts.auth) {
+    if (opts.auth.type === 'bearer' && opts.auth.token) {
+      headerLines.push(`--header ${shellEscapeSingle(`Authorization: Bearer ${opts.auth.token}`)}`);
+    } else if (opts.auth.type === 'basic') {
+      const encoded = btoa(`${opts.auth.username ?? ''}:${opts.auth.password ?? ''}`);
+      headerLines.push(`--header ${shellEscapeSingle(`Authorization: Basic ${encoded}`)}`);
+    }
+  }
+
+  const lines: string[] = [`curl --location --request ${method} ${shellEscapeSingle(finalUrl || 'http://localhost')}`];
+  lines.push(...headerLines);
+
+  if (opts.bodyType && opts.bodyType !== 'none' && opts.body) {
+    lines.push(`--data-raw ${shellEscapeSingle(opts.body)}`);
+  }
+
+  return lines.join(' \\\n  ');
+}

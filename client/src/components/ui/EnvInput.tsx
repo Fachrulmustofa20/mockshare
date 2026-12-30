@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes } from 'react';
 
-const BUILTIN_ENV_DESCRIPTIONS: Record<string, string> = {
+export const BUILTIN_ENV_DESCRIPTIONS: Record<string, string> = {
   $timestamp: 'Current Unix timestamp (seconds)',
   $isoTimestamp: 'Current ISO-8601 timestamp',
   $randomInt: 'Random integer (0-999)',
@@ -10,6 +10,12 @@ const BUILTIN_ENV_DESCRIPTIONS: Record<string, string> = {
 export function isEnvVarDefined(rawKey: string, envVars: Record<string, string>): boolean {
   const key = rawKey.trim();
   return key in envVars || key in BUILTIN_ENV_DESCRIPTIONS;
+}
+
+export function getEnvVarValue(rawKey: string, envVars: Record<string, string>): string {
+  const key = rawKey.trim();
+  if (key in envVars) return envVars[key];
+  return BUILTIN_ENV_DESCRIPTIONS[key] ?? '';
 }
 
 interface EnvInputProps extends InputHTMLAttributes<HTMLInputElement> {
@@ -23,6 +29,8 @@ interface HoveredVarInfo {
   value: string;
   defined: boolean;
   left: number;
+  top: number;
+  placeBelow: boolean;
 }
 
 /**
@@ -157,11 +165,14 @@ export function EnvInput({
           key in envVars
             ? envVars[key]
             : BUILTIN_ENV_DESCRIPTIONS[key] ?? '';
+        const placeBelow = r.top < 72;
         found = {
           key,
           value: val,
           defined,
-          left: Math.max(0, r.left - inputRect.left),
+          left: Math.max(8, Math.min(r.left, window.innerWidth - 280)),
+          top: placeBelow ? r.bottom + 6 : r.top - 6,
+          placeBelow,
         };
         break;
       }
@@ -279,8 +290,12 @@ export function EnvInput({
       {/* Hover Tooltip showing resolved env value */}
       {hoveredVar && !showSuggestions && (
         <div
-          style={{ left: hoveredVar.left }}
-          className="pointer-events-none absolute bottom-full z-50 mb-1.5 max-w-xs rounded-lg border border-[#E2E1DC] bg-white px-2.5 py-1.5 shadow-[0_8px_24px_rgba(80,81,79,0.16)]"
+          style={{
+            left: hoveredVar.left,
+            top: hoveredVar.top,
+            transform: hoveredVar.placeBelow ? undefined : 'translateY(-100%)',
+          }}
+          className="pointer-events-none fixed z-[9999] max-w-xs rounded-lg border border-[#E2E1DC] bg-white px-2.5 py-1.5 shadow-[0_8px_24px_rgba(80,81,79,0.16)]"
         >
           <div className="flex items-center gap-1.5">
             <span

@@ -1,8 +1,42 @@
 import { ArrowRightLeft, Check, Copy, Play, Terminal } from 'lucide-react';
 import { useState } from 'react';
-import type { Endpoint, Project, ResponseRule } from '../types';
+import type { Endpoint, KeyValueItem, Project, ResponseRule } from '../types';
+import { buildCurlCommand } from '../utils/curl';
 import { MethodBadge } from './MethodBadge';
 import { Button } from './ui/Button';
+
+async function copyToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fallback below
+    }
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  document.execCommand('copy');
+  document.body.removeChild(textarea);
+}
+
+function setNestedPath(target: Record<string, unknown>, path: string, value: unknown) {
+  const keys = path.split('.').filter(Boolean);
+  if (keys.length === 0) return;
+  let curr: Record<string, unknown> = target;
+  for (let i = 0; i < keys.length - 1; i++) {
+    const k = keys[i];
+    if (!curr[k] || typeof curr[k] !== 'object' || Array.isArray(curr[k])) {
+      curr[k] = {};
+    }
+    curr = curr[k] as Record<string, unknown>;
+  }
+  curr[keys[keys.length - 1]] = value;
+}
 
 interface EndpointHeaderProps {
   project: Project;
@@ -31,28 +65,62 @@ export function EndpointHeader({
   const fullUrl = `${shareableBaseUrl}${endpoint.path}`;
 
   const handleCopyUrl = async () => {
-    await navigator.clipboard.writeText(fullUrl);
+    await copyToClipboard(fullUrl);
     setCopiedUrl(true);
     setTimeout(() => setCopiedUrl(false), 1600);
   };
 
   const handleCopyCurl = async () => {
     const method = endpoint.method === 'ANY' ? 'POST' : endpoint.method;
-    const parts = [`curl -X ${method} "${fullUrl.replace(/:([a-zA-Z0-9_]+)/g, '123')}"`];
+    const resolvedPath = endpoint.path.replace(/:([a-zA-Z0-9_]+)/g, '123');
+    const targetUrl = `${shareableBaseUrl}${resolvedPath}`;
+
+    const params: KeyValueItem[] = [];
+    const headers: KeyValueItem[] = [];
+    let bodyType: 'none' | 'json' | 'raw' = 'none';
+    let body = '';
+
     if (activeRule && !activeRule.isDefault) {
+      for (const q of activeRule.matchQuery) {
+        if (q.key) {
+          params.push({ key: q.key, value: q.value || 'value', enabled: true });
+        }
+      }
       for (const h of activeRule.matchHeaders) {
-        if (h.key) parts.push(`  -H "${h.key}: ${h.value || 'value'}"`);
+        if (h.key) {
+          headers.push({ key: h.key, value: h.value || 'value', enabled: true });
+        }
       }
       if (activeRule.matchBody.length > 0 && method !== 'GET') {
-        parts.push(`  -H "Content-Type: application/json"`);
-        const bodyObj: Record<string, string> = {};
-        for (const b of activeRule.matchBody) {
-          if (b.path && b.path !== '$raw') bodyObj[b.path] = b.value;
+        const rawCond = activeRule.matchBody.find((b) => b.path === '$raw');
+        if (rawCond) {
+          bodyType = 'raw';
+          body = rawCond.value || '';
+        } else {
+          if (!headers.some((h) => h.key.toLowerCase() === 'content-type')) {
+            headers.push({ key: 'Content-Type', value: 'application/json', enabled: true });
+          }
+          const bodyObj: Record<string, unknown> = {};
+          for (const b of activeRule.matchBody) {
+            if (b.path && b.path !== '$raw') {
+              setNestedPath(bodyObj, b.path, b.value || 'value');
+            }
+          }
+          bodyType = 'json';
+          body = JSON.stringify(bodyObj, null, 2);
         }
-        parts.push(`  -d '${JSON.stringify(bodyObj)}'`);
       }
     }
-    await navigator.clipboard.writeText(parts.join(' \\\n'));
+
+    const curlText = buildCurlCommand({
+      method,
+      url: targetUrl,
+      params,
+      headers,
+      bodyType,
+      body,
+    });
+    await copyToClipboard(curlText);
     setCopiedCurl(true);
     setTimeout(() => setCopiedCurl(false), 1600);
   };

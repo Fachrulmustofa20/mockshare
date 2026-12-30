@@ -144,3 +144,19 @@ export interface ScriptTestResult {
   passed: boolean;
   error?: string;
 }
+
+export interface HttpExample {
+  id: string;
+  httpRequestId: string;
+  projectId: string;
+  name: string;
+  method: string;
+  url: string;
+  requestHeaders: Record<string, string>;
+  requestBody: string;
+  statusCode: number;
+  statusText: string;
+  responseHeaders: Record<string, string>;
+  responseBody: string;
+  createdAt: string;
+}

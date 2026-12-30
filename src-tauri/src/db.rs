@@ -137,8 +137,27 @@ pub fn open_and_init_db(data_dir: &Path) -> rusqlite::Result<Connection> {
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS http_examples (
+            id TEXT PRIMARY KEY,
+            http_request_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            method TEXT NOT NULL DEFAULT 'GET',
+            url TEXT NOT NULL DEFAULT '',
+            request_headers TEXT NOT NULL DEFAULT '{}',
+            request_body TEXT NOT NULL DEFAULT '',
+            status_code INTEGER NOT NULL DEFAULT 200,
+            status_text TEXT NOT NULL DEFAULT 'OK',
+            response_headers TEXT NOT NULL DEFAULT '{}',
+            response_body TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (http_request_id) REFERENCES http_requests(id) ON DELETE CASCADE,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
         CREATE INDEX IF NOT EXISTS idx_envs_project ON environments(project_id);
         CREATE INDEX IF NOT EXISTS idx_http_reqs_project ON http_requests(project_id, created_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_http_examples_req ON http_examples(http_request_id, created_at ASC);
         ",
     )?;
 

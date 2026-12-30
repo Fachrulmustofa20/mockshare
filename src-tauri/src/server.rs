@@ -170,6 +170,18 @@ pub fn build_router(state: AppState) -> Router {
             "/api/http-requests/{request_id}",
             patch(update_http_request).delete(delete_http_request),
         )
+        .route(
+            "/api/projects/{project_id}/http-examples",
+            get(list_http_examples),
+        )
+        .route(
+            "/api/http-requests/{request_id}/examples",
+            post(create_http_example),
+        )
+        .route(
+            "/api/http-examples/{example_id}",
+            axum::routing::delete(delete_http_example),
+        )
         .route("/m/{slug}", any(handle_mock_root))
         .route("/m/{slug}/{*rest}", any(handle_mock_wildcard))
         .fallback(serve_static)
@@ -941,24 +953,42 @@ async fn rename_folder(
     Path(project_id): Path<String>,
     Json(body): Json<RenameFolderReq>,
 ) -> ApiResult<Json<Value>> {
-    let old_name = body.old_name.unwrap_or_default().trim().to_string();
-    let new_name = body.new_name.unwrap_or_default().trim().to_string();
+    let old_name = body
+        .old_name
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('/')
+        .to_string();
+    let new_name = body
+        .new_name
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('/')
+        .to_string();
     if old_name.is_empty() || new_name.is_empty() {
         return Err(AppError::bad_request(
             "Both oldName and newName are required",
         ));
     }
+    if old_name == new_name {
+        return Ok(Json(
+            json!({ "renamed": true, "oldName": old_name, "newName": new_name }),
+        ));
+    }
+    let old_prefix = format!("{old_name}/");
+    let old_len = old_name.chars().count() as i64;
+    let prefix_len = old_prefix.chars().count() as i64;
     let conn = lock_db(&state.db)?;
     require_owned_project(&conn, &project_id)?;
 
     let tx = conn.unchecked_transaction()?;
     tx.execute(
-        "UPDATE folders SET name = ? WHERE project_id = ? AND name = ?",
-        params![new_name, project_id, old_name],
+        "UPDATE OR IGNORE folders SET name = ? || substr(name, ?) WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)",
+        params![new_name, old_len + 1, project_id, old_name, prefix_len, old_prefix],
     )?;
     tx.execute(
-        "UPDATE endpoints SET folder = ? WHERE project_id = ? AND folder = ?",
-        params![new_name, project_id, old_name],
+        "UPDATE endpoints SET folder = ? || substr(folder, ?) WHERE project_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)",
+        params![new_name, old_len + 1, project_id, old_name, prefix_len, old_prefix],
     )?;
     tx.commit()?;
     Ok(Json(
@@ -977,21 +1007,28 @@ async fn delete_folder(
     Path(project_id): Path<String>,
     Json(body): Json<DeleteFolderReq>,
 ) -> ApiResult<Json<Value>> {
-    let folder_name = body.folder_name.unwrap_or_default().trim().to_string();
+    let folder_name = body
+        .folder_name
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('/')
+        .to_string();
     if folder_name.is_empty() {
         return Err(AppError::bad_request("folderName is required"));
     }
+    let prefix = format!("{folder_name}/");
+    let prefix_len = prefix.chars().count() as i64;
     let conn = lock_db(&state.db)?;
     require_owned_project(&conn, &project_id)?;
 
     let tx = conn.unchecked_transaction()?;
     tx.execute(
-        "DELETE FROM folders WHERE project_id = ? AND name = ?",
-        params![project_id, folder_name],
+        "DELETE FROM folders WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)",
+        params![project_id, folder_name, prefix_len, prefix],
     )?;
     let deleted_endpoints = tx.execute(
-        "DELETE FROM endpoints WHERE project_id = ? AND folder = ?",
-        params![project_id, folder_name],
+        "DELETE FROM endpoints WHERE project_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)",
+        params![project_id, folder_name, prefix_len, prefix],
     )?;
     tx.commit()?;
     Ok(Json(
@@ -1737,6 +1774,132 @@ async fn delete_http_request(
     Ok(Json(json!({ "deleted": true })))
 }
 
+fn map_http_example(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let req_headers_str: String = row.get("request_headers")?;
+    let resp_headers_str: String = row.get("response_headers")?;
+    Ok(json!({
+        "id": row.get::<_, String>("id")?,
+        "httpRequestId": row.get::<_, String>("http_request_id")?,
+        "projectId": row.get::<_, String>("project_id")?,
+        "name": row.get::<_, String>("name")?,
+        "method": row.get::<_, String>("method")?,
+        "url": row.get::<_, String>("url")?,
+        "requestHeaders": serde_json::from_str::<Value>(&req_headers_str).unwrap_or_else(|_| json!({})),
+        "requestBody": row.get::<_, String>("request_body")?,
+        "statusCode": row.get::<_, i64>("status_code")?,
+        "statusText": row.get::<_, String>("status_text")?,
+        "responseHeaders": serde_json::from_str::<Value>(&resp_headers_str).unwrap_or_else(|_| json!({})),
+        "responseBody": row.get::<_, String>("response_body")?,
+        "createdAt": row.get::<_, String>("created_at")?,
+    }))
+}
+
+async fn list_http_examples(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> ApiResult<Json<Vec<Value>>> {
+    let conn = lock_db(&state.db)?;
+    require_owned_project(&conn, &project_id)?;
+    let mut stmt = conn.prepare(
+        "SELECT * FROM http_examples WHERE project_id = ? ORDER BY created_at ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![project_id], map_http_example)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateHttpExampleReq {
+    name: Option<String>,
+    method: Option<String>,
+    url: Option<String>,
+    request_headers: Option<Value>,
+    request_body: Option<String>,
+    status_code: Option<i64>,
+    status_text: Option<String>,
+    response_headers: Option<Value>,
+    response_body: Option<String>,
+}
+
+async fn create_http_example(
+    State(state): State<AppState>,
+    Path(request_id): Path<String>,
+    Json(body): Json<CreateHttpExampleReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let conn = lock_db(&state.db)?;
+    let (project_id, req_method, req_url): (String, String, String) = conn
+        .query_row(
+            "SELECT r.project_id, r.method, r.url FROM http_requests r JOIN projects p ON p.id = r.project_id WHERE r.id = ? AND p.owner_id = ?",
+            params![request_id, LOCAL_USER_ID],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("HTTP request not found"))?;
+
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    let name = body
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Example")
+        .to_string();
+    let method = body.method.unwrap_or(req_method);
+    let url = body.url.unwrap_or(req_url);
+    let req_headers = serde_json::to_string(&body.request_headers.unwrap_or_else(|| json!({})))
+        .unwrap_or_else(|_| "{}".to_string());
+    let req_body = body.request_body.unwrap_or_default();
+    let status_code = body.status_code.unwrap_or(200);
+    let status_text = body.status_text.unwrap_or_else(|| "OK".to_string());
+    let resp_headers = serde_json::to_string(&body.response_headers.unwrap_or_else(|| json!({})))
+        .unwrap_or_else(|_| "{}".to_string());
+    let resp_body = body.response_body.unwrap_or_default();
+
+    conn.execute(
+        "INSERT INTO http_examples (id, http_request_id, project_id, name, method, url, request_headers, request_body, status_code, status_text, response_headers, response_body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            id,
+            request_id,
+            project_id,
+            name,
+            method,
+            url,
+            req_headers,
+            req_body,
+            status_code,
+            status_text,
+            resp_headers,
+            resp_body,
+            now
+        ],
+    )?;
+
+    let created = conn.query_row(
+        "SELECT * FROM http_examples WHERE id = ?",
+        params![id],
+        map_http_example,
+    )?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn delete_http_example(
+    State(state): State<AppState>,
+    Path(example_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let conn = lock_db(&state.db)?;
+    let changes = conn.execute(
+        "DELETE FROM http_examples WHERE id = ? AND project_id IN (SELECT id FROM projects WHERE owner_id = ?)",
+        params![example_id, LOCAL_USER_ID],
+    )?;
+    if changes == 0 {
+        return Err(AppError::not_found("Example not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
 async fn reorder_http_requests(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
@@ -1817,24 +1980,42 @@ async fn rename_http_folder(
     Path(project_id): Path<String>,
     Json(body): Json<RenameFolderReq>,
 ) -> ApiResult<Json<Value>> {
-    let old_name = body.old_name.unwrap_or_default().trim().to_string();
-    let new_name = body.new_name.unwrap_or_default().trim().to_string();
+    let old_name = body
+        .old_name
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('/')
+        .to_string();
+    let new_name = body
+        .new_name
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('/')
+        .to_string();
     if old_name.is_empty() || new_name.is_empty() {
         return Err(AppError::bad_request(
             "Both oldName and newName are required",
         ));
     }
+    if old_name == new_name {
+        return Ok(Json(
+            json!({ "renamed": true, "oldName": old_name, "newName": new_name }),
+        ));
+    }
+    let old_prefix = format!("{old_name}/");
+    let old_len = old_name.chars().count() as i64;
+    let prefix_len = old_prefix.chars().count() as i64;
     let conn = lock_db(&state.db)?;
     require_owned_project(&conn, &project_id)?;
 
     let tx = conn.unchecked_transaction()?;
     tx.execute(
-        "UPDATE http_folders SET name = ? WHERE project_id = ? AND name = ?",
-        params![new_name, project_id, old_name],
+        "UPDATE OR IGNORE http_folders SET name = ? || substr(name, ?) WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)",
+        params![new_name, old_len + 1, project_id, old_name, prefix_len, old_prefix],
     )?;
     tx.execute(
-        "UPDATE http_requests SET folder = ? WHERE project_id = ? AND folder = ?",
-        params![new_name, project_id, old_name],
+        "UPDATE http_requests SET folder = ? || substr(folder, ?) WHERE project_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)",
+        params![new_name, old_len + 1, project_id, old_name, prefix_len, old_prefix],
     )?;
     tx.commit()?;
     Ok(Json(
@@ -1847,21 +2028,28 @@ async fn delete_http_folder(
     Path(project_id): Path<String>,
     Json(body): Json<DeleteFolderReq>,
 ) -> ApiResult<Json<Value>> {
-    let folder_name = body.folder_name.unwrap_or_default().trim().to_string();
+    let folder_name = body
+        .folder_name
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('/')
+        .to_string();
     if folder_name.is_empty() {
         return Err(AppError::bad_request("folderName is required"));
     }
+    let prefix = format!("{folder_name}/");
+    let prefix_len = prefix.chars().count() as i64;
     let conn = lock_db(&state.db)?;
     require_owned_project(&conn, &project_id)?;
 
     let tx = conn.unchecked_transaction()?;
     tx.execute(
-        "DELETE FROM http_folders WHERE project_id = ? AND name = ?",
-        params![project_id, folder_name],
+        "DELETE FROM http_folders WHERE project_id = ? AND (name = ? OR substr(name, 1, ?) = ?)",
+        params![project_id, folder_name, prefix_len, prefix],
     )?;
     let deleted_requests = tx.execute(
-        "DELETE FROM http_requests WHERE project_id = ? AND folder = ?",
-        params![project_id, folder_name],
+        "DELETE FROM http_requests WHERE project_id = ? AND (folder = ? OR substr(folder, 1, ?) = ?)",
+        params![project_id, folder_name, prefix_len, prefix],
     )?;
     tx.commit()?;
     Ok(Json(

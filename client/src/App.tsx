@@ -44,7 +44,6 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
 
   const [workspaceMode, setWorkspaceMode] = useState<'mock' | 'http'>('mock');
   const [mainTab, setMainTab] = useState<'endpoints' | 'logs'>('endpoints');
-  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [endpointsWidthPct, setEndpointsWidthPct] = useState(24);
   const [rulesWidthPct, setRulesWidthPct] = useState(34);
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -76,9 +75,6 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
 
   const startTour = () => {
     setMainTab('endpoints');
-    if (workspaceMode === 'mock') {
-      setSidebarOpen(true);
-    }
     setGuideOpen(true);
   };
 
@@ -91,7 +87,6 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
         const settings = await api.getSettings();
         if (!cancelled && !settings.guideSeen) {
           setMainTab('endpoints');
-          setSidebarOpen(true);
           setGuideOpen(true);
         }
       } catch {
@@ -303,7 +298,10 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
     if (!activeProjectId) return;
     const activeEp = endpoints.find((e) => e.id === activeEndpointId);
     await api.deleteFolder(activeProjectId, folderName);
-    if (activeEp && activeEp.folder === folderName) {
+    if (
+      activeEp &&
+      (activeEp.folder === folderName || activeEp.folder.startsWith(`${folderName}/`))
+    ) {
       setActiveEndpointId('');
     }
     await loadProjectData(activeProjectId);
@@ -364,7 +362,6 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
         activeProjectId={activeProjectId}
         mainTab={mainTab}
         workspaceMode={workspaceMode}
-        sidebarOpen={sidebarOpen}
         logsCount={workspaceMode === 'http' ? httpLogs.length : logs.length}
         copiedUrl={copiedUrl}
         shareableBaseUrl={shareableBaseUrl}
@@ -404,7 +401,6 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
           downloadJsonFile(`${activeProject.slug}-http-client.postman_collection.json`, collection);
         }}
         onOpenShareLan={() => setShareLanOpen(true)}
-        onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
         onOpenGuide={startTour}
         onOpenSettings={() => setSettingsOpen(true)}
         userSlot={userSlot}
@@ -508,63 +504,60 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
           ref={mainSplitRef}
           className="flex flex-1 flex-col overflow-hidden md:flex-row"
         >
-          {sidebarOpen && (
-            <>
-              <div
-                style={{ '--endpoints-width': `${endpointsWidthPct}%` } as React.CSSProperties}
-                className="max-h-64 shrink-0 overflow-hidden md:max-h-none md:w-[var(--endpoints-width)]"
-              >
-                <EndpointsSidebar
-                  endpoints={endpoints}
-                  folders={existingFolders}
-                  activeEndpointId={activeEndpointId}
-                  shareableBaseUrl={shareableBaseUrl}
-                  onSelect={setActiveEndpointId}
-                  onAdd={(folder = '') => {
-                    setEditingEndpoint(null);
-                    setDefaultEndpointFolder(folder);
-                    setEndpointModalOpen(true);
-                  }}
-                  onImportPostman={() => setImportPostmanOpen(true)}
-                  onExportPostman={async () => {
-                    if (!activeProject || endpoints.length === 0) return;
-                    const rulesEntries = await Promise.all(
-                      endpoints.map(async (ep) => [ep.id, await api.listRules(ep.id)] as const)
-                    );
-                    const rulesByEndpoint = Object.fromEntries(rulesEntries);
-                    const collection = exportMockEndpointsToPostman({
-                      project: activeProject,
-                      baseUrl: shareableBaseUrl,
-                      endpoints,
-                      rulesByEndpoint,
-                    });
-                    downloadJsonFile(
-                      `${activeProject.slug}-mockshare.postman_collection.json`,
-                      collection
-                    );
-                  }}
-                  onEdit={(ep) => {
-                    setEditingEndpoint(ep);
-                    setDefaultEndpointFolder(ep.folder);
-                    setEndpointModalOpen(true);
-                  }}
-                  onDelete={handleDeleteEndpoint}
-                  onMoveToFolder={handleMoveEndpointToFolder}
-                  onReorderEndpoints={handleReorderEndpoints}
-                  onRenameFolder={handleRenameFolder}
-                  onDeleteFolder={handleDeleteFolder}
-                />
-              </div>
+          <div
+            style={{ '--endpoints-width': `${endpointsWidthPct}%` } as React.CSSProperties}
+            className="max-h-64 shrink-0 overflow-hidden md:max-h-none md:w-[var(--endpoints-width)]"
+          >
+            <EndpointsSidebar
+              endpoints={endpoints}
+              folders={existingFolders}
+              activeEndpointId={activeEndpointId}
+              shareableBaseUrl={shareableBaseUrl}
+              onSelect={setActiveEndpointId}
+              onAdd={(folder = '') => {
+                setEditingEndpoint(null);
+                setDefaultEndpointFolder(folder);
+                setEndpointModalOpen(true);
+              }}
+              onImportPostman={() => setImportPostmanOpen(true)}
+              onExportPostman={async () => {
+                if (!activeProject || endpoints.length === 0) return;
+                const rulesEntries = await Promise.all(
+                  endpoints.map(async (ep) => [ep.id, await api.listRules(ep.id)] as const)
+                );
+                const rulesByEndpoint = Object.fromEntries(rulesEntries);
+                const collection = exportMockEndpointsToPostman({
+                  project: activeProject,
+                  baseUrl: shareableBaseUrl,
+                  endpoints,
+                  rulesByEndpoint,
+                });
+                downloadJsonFile(
+                  `${activeProject.slug}-mockshare.postman_collection.json`,
+                  collection
+                );
+              }}
+              onEdit={(ep) => {
+                setEditingEndpoint(ep);
+                setDefaultEndpointFolder(ep.folder);
+                setEndpointModalOpen(true);
+              }}
+              onDelete={handleDeleteEndpoint}
+              onMoveToFolder={handleMoveEndpointToFolder}
+              onReorderEndpoints={handleReorderEndpoints}
+              onCreateFolder={handleCreateFolder}
+              onRenameFolder={handleRenameFolder}
+              onDeleteFolder={handleDeleteFolder}
+            />
+          </div>
 
-              <ResizeHandle
-                containerRef={mainSplitRef}
-                minPct={16}
-                maxPct={45}
-                breakpoint="md"
-                onResize={setEndpointsWidthPct}
-              />
-            </>
-          )}
+          <ResizeHandle
+            containerRef={mainSplitRef}
+            minPct={16}
+            maxPct={45}
+            breakpoint="md"
+            onResize={setEndpointsWidthPct}
+          />
 
           <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-white">
             {!activeEndpoint ? (

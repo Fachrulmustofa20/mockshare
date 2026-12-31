@@ -5,6 +5,7 @@ use crate::db::{
 use crate::matcher::{
     find_best_matching_endpoint, normalize_path, select_matching_rule, IncomingRequestContext,
 };
+use crate::mcp;
 use crate::models::{
     BodyCondition, Endpoint, EndpointWithCount, Environment, HeaderCondition, HttpAuthConfig,
     KeyValueItem, Project, QueryCondition, RequestLog, ResponseRule, SavedHttpRequest,
@@ -279,6 +280,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/export/default-dir", get(get_default_export_dir))
         .route("/api/export/pick-path", post(pick_export_path))
         .route("/api/export/save-file", post(save_export_file))
+        .route(
+            "/mcp",
+            post(mcp::handle_mcp_post)
+                .get(mcp::handle_mcp_get)
+                .delete(mcp::handle_mcp_delete),
+        )
         .route("/m/{slug}", any(handle_mock_root))
         .route("/m/{slug}/{*rest}", any(handle_mock_wildcard))
         .fallback(serve_static)

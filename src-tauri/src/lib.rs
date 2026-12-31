@@ -1,5 +1,6 @@
 mod db;
 mod matcher;
+mod mcp;
 mod models;
 mod server;
 mod settings;

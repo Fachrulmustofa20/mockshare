@@ -23,6 +23,7 @@ import {
 } from './db.js';
 import { localWorkspaceMiddleware } from './auth.js';
 import { findBestMatchingEndpoint, normalizePath, selectMatchingRule } from './matcher.js';
+import { createMcpHandlers } from './mcp.js';
 import { readSettings, writeSettings } from './settings.js';
 import type { RequestLog } from './types.js';
 
@@ -2161,6 +2162,11 @@ async function handleMockRequest(c: import('hono').Context) {
     { status: statusCode, headers }
   );
 }
+
+const mcpHandlers = createMcpHandlers(() => activePort);
+app.post('/mcp', mcpHandlers.handlePost);
+app.get('/mcp', mcpHandlers.handleGet);
+app.delete('/mcp', mcpHandlers.handleDelete);
 
 app.all('/m/:slug', handleMockRequest);
 app.all('/m/:slug/*', handleMockRequest);

@@ -8,11 +8,11 @@ export default defineConfig({
     port: 4784,
     proxy: {
       '/api': {
-        target: 'http://localhost:6070',
+        target: 'http://localhost:6580',
         changeOrigin: true,
       },
       '/m': {
-        target: 'http://localhost:6070',
+        target: 'http://localhost:6580',
         changeOrigin: true,
       },
     },

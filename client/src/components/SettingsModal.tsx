@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Database, Loader2, Server } from 'lucide-react';
+import { ArrowRightLeft, Bot, Check, Copy, Database, Loader2, Server } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { api } from '../api';
 import { Button } from './ui/Button';
@@ -27,6 +27,7 @@ export function SettingsModal({ open, activeProjectSlug, onClose }: SettingsModa
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [copiedMcp, setCopiedMcp] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -247,6 +248,58 @@ export function SettingsModal({ open, activeProjectSlug, onClose }: SettingsModa
             {logStorageMode === 'memory'
               ? 'In-Memory mode keeps logs in RAM only and clears automatically when the app closes.'
               : 'SQLite mode persists logs up to the limit/retention above (bodies > 64 KB are truncated, and Clear reclaims disk space).'}
+          </p>
+        </div>
+
+        <div className="space-y-2 border-t border-[#EFECE6] pt-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-[#50514F]">
+              <Bot className="h-3.5 w-3.5 text-[#247BA0]" />
+              AI / MCP Server (Streamable HTTP)
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                const mcpConfig = JSON.stringify(
+                  {
+                    mcpServers: {
+                      mockshare: {
+                        url: `http://localhost:${previewPort}/mcp`,
+                      },
+                    },
+                  },
+                  null,
+                  2
+                );
+                try {
+                  await navigator.clipboard.writeText(mcpConfig);
+                  setCopiedMcp(true);
+                  setTimeout(() => setCopiedMcp(false), 1800);
+                } catch {
+                  // Ignore clipboard errors
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-[#E0E1DF] bg-[#FAF9F6] px-2 py-1 text-[11px] font-medium text-[#50514F] transition hover:bg-[#EFECE6]"
+            >
+              {copiedMcp ? (
+                <>
+                  <Check className="h-3 w-3 text-[#70C1B3]" />
+                  Copied Config
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3 text-[#247BA0]" />
+                  Copy MCP Config
+                </>
+              )}
+            </button>
+          </div>
+          <p className="text-[11px] leading-relaxed text-[#50514F]/70">
+            Connect AI assistants (Antigravity, Cursor, Claude) to{' '}
+            <code className="rounded bg-[#F3F1EC] px-1.5 py-0.5 text-[#247BA0]">
+              http://localhost:{previewPort}/mcp
+            </code>{' '}
+            to manage mocks, rules, HTTP requests, and inspect live logs.
           </p>
         </div>
 

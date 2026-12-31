@@ -595,7 +595,14 @@ tbody tr:last-child td {
   background: var(--bg-code);
   border: 1px solid var(--border);
   font-size: 0.75rem;
+  overflow: hidden;
+}
+
+.snippet-box code {
+  min-width: 0;
+  flex: 1;
   overflow-x: auto;
+  white-space: nowrap;
 }
 
 .copy-btn {

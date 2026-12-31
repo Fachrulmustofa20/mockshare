@@ -71,6 +71,7 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
     data: unknown;
   } | null>(null);
   const [httpRefreshKey, setHttpRefreshKey] = useState(0);
+  const [menuImportOpen, setMenuImportOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shareLanOpen, setShareLanOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
@@ -84,6 +85,12 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     localStorage.setItem('mockshare_theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    const onMenuImport = () => setMenuImportOpen(true);
+    window.addEventListener('mockshare:open-import', onMenuImport);
+    return () => window.removeEventListener('mockshare:open-import', onMenuImport);
+  }, []);
 
   const startTour = () => {
     setMainTab('endpoints');
@@ -844,6 +851,62 @@ export function App({ userId, userSlot, authNotice }: AppProps = {}) {
             await api.createHttpRequest(activeProjectId, reqPayload);
           }
           setHttpRefreshKey((k) => k + 1);
+        }}
+      />
+      <ImportPostmanModal
+        allowWorkspaceChoice
+        mode={workspaceMode}
+        open={menuImportOpen}
+        activeProject={activeProject}
+        onClose={() => setMenuImportOpen(false)}
+        onImport={async ({
+          destinationWorkspace,
+          targetMode,
+          newProjectName,
+          newProjectSlug,
+          newProjectDescription,
+          endpoints: importedEndpoints,
+        }) => {
+          if (destinationWorkspace === 'http') {
+            if (!activeProjectId) return;
+            for (const item of importedEndpoints) {
+              const reqPayload = item.httpRequest ?? {
+                folder: item.folder,
+                name: item.name,
+                method: item.method,
+                url: item.path,
+                params: [],
+                headers: [],
+                auth: { type: 'none' as const },
+                bodyType: 'none' as const,
+                body: '',
+                preRequestScript: '',
+                testScript: '',
+              };
+              await api.createHttpRequest(activeProjectId, reqPayload);
+            }
+            setHttpRefreshKey((k) => k + 1);
+            setWorkspaceMode('http');
+            return;
+          }
+
+          let targetProjectId = activeProjectId;
+          if (targetMode === 'new' || !targetProjectId) {
+            const createdProject = await api.createProject({
+              name: newProjectName,
+              slug: newProjectSlug,
+              description: newProjectDescription,
+            });
+            targetProjectId = createdProject.id;
+            await api.importEndpoints(targetProjectId, importedEndpoints);
+            await loadProjects();
+            setActiveProjectId(targetProjectId);
+            await loadProjectData(targetProjectId);
+          } else {
+            await api.importEndpoints(targetProjectId, importedEndpoints);
+            await loadProjectData(targetProjectId);
+          }
+          setWorkspaceMode('mock');
         }}
       />
       <ExportJsonModal

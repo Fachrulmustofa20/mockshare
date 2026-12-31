@@ -248,9 +248,9 @@ export function EndpointsSidebar({
                         startDrag(e, { kind: 'folder', idOrPath: node.fullPath, label: node.name })
                       }
                       style={{ paddingLeft: `${12 + depth * 14}px` }}
-                      className={`group flex cursor-grab select-none items-center justify-between border-b border-[#EFECE6] pr-3 py-1.5 transition active:cursor-grabbing ${
+                      className={`group flex cursor-pointer select-none items-center justify-between border-b border-[#EFECE6] pr-3 py-1.5 transition active:cursor-grabbing ${
                         isDropTarget ? 'bg-[#247BA0]/15' : 'bg-[#F1F0EC]/80'
-                      }`}
+                      } ${draggingFolder === node.fullPath ? 'cursor-grabbing' : ''}`}
                     >
                       <div
                         role="button"

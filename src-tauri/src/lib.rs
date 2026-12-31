@@ -10,8 +10,9 @@ use crate::server::{build_http_client, build_router, AppState};
 use crate::settings::read_settings;
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -65,12 +66,28 @@ fn open_external_url(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
+static WINDOW_COUNTER: AtomicUsize = AtomicUsize::new(1);
+
+fn next_window_label(app: &AppHandle) -> String {
+    if app.get_webview_window("main").is_none() {
+        return "main".to_string();
+    }
+    loop {
+        let idx = WINDOW_COUNTER.fetch_add(1, Ordering::SeqCst) + 1;
+        let label = format!("window-{}", idx);
+        if app.get_webview_window(&label).is_none() {
+            return label;
+        }
+    }
+}
+
 fn create_main_window(app: &AppHandle, port: u16) -> tauri::Result<()> {
     let url = format!("http://localhost:{}", port)
         .parse()
         .expect("valid localhost URL");
+    let label = next_window_label(app);
 
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title("MockShare")
         .inner_size(1320.0, 860.0)
         .min_inner_size(960.0, 640.0)
@@ -88,12 +105,137 @@ fn create_main_window(app: &AppHandle, port: u16) -> tauri::Result<()> {
     Ok(())
 }
 
+fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let new_window_item = MenuItem::with_id(
+        app,
+        "new-window",
+        "New MockShare Window",
+        true,
+        Some("CmdOrCtrl+N"),
+    )?;
+    let import_item = MenuItem::with_id(
+        app,
+        "import-file",
+        "Import...",
+        true,
+        Some("CmdOrCtrl+I"),
+    )?;
+    let force_close_item = MenuItem::with_id(
+        app,
+        "force-close",
+        "Force Close",
+        true,
+        Some("CmdOrCtrl+Shift+Q"),
+    )?;
+
+    #[cfg(target_os = "macos")]
+    let file_menu = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[
+            &new_window_item,
+            &import_item,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+            &force_close_item,
+        ],
+    )?;
+
+    #[cfg(not(target_os = "macos"))]
+    let file_menu = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[
+            &new_window_item,
+            &import_item,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+            &force_close_item,
+            &PredefinedMenuItem::quit(app, None)?,
+        ],
+    )?;
+
+    let edit_menu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+
+    let window_menu = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let app_menu = Submenu::with_items(
+            app,
+            "MockShare",
+            true,
+            &[
+                &PredefinedMenuItem::about(app, None, None)?,
+                &PredefinedMenuItem::separator(app)?,
+                &PredefinedMenuItem::services(app, None)?,
+                &PredefinedMenuItem::separator(app)?,
+                &PredefinedMenuItem::hide(app, None)?,
+                &PredefinedMenuItem::hide_others(app, None)?,
+                &PredefinedMenuItem::show_all(app, None)?,
+                &PredefinedMenuItem::separator(app)?,
+                &PredefinedMenuItem::quit(app, None)?,
+            ],
+        )?;
+        Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu, &window_menu])
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        Menu::with_items(app, &[&file_menu, &edit_menu, &window_menu])
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let active_port = Arc::new(AtomicU16::new(4785));
+    let port_for_menu = active_port.clone();
     let port_for_events = active_port.clone();
 
     let app = tauri::Builder::default()
+        .menu(build_app_menu)
+        .on_menu_event(move |app_handle, event| {
+            if event.id() == "new-window" {
+                let port = port_for_menu.load(Ordering::SeqCst);
+                let _ = create_main_window(app_handle, port);
+            } else if event.id() == "import-file" {
+                let target_win = app_handle
+                    .webview_windows()
+                    .into_values()
+                    .find(|w| w.is_focused().unwrap_or(false))
+                    .or_else(|| app_handle.get_webview_window("main"))
+                    .or_else(|| app_handle.webview_windows().into_values().next());
+                if let Some(win) = target_win {
+                    let _ = win.eval("window.dispatchEvent(new CustomEvent('mockshare:open-import'))");
+                }
+            } else if event.id() == "force-close" {
+                std::process::exit(0);
+            }
+        })
         .setup(move |app| {
             let data_dir = resolve_data_dir(app);
             let conn = open_and_init_db(&data_dir)?;
@@ -145,9 +287,9 @@ pub fn run() {
                         if !notified_initial {
                             let _ = ready_tx.send(current_port);
                             notified_initial = true;
-                        } else if let Some(win) = app_handle.get_webview_window("main") {
-                            if let Ok(url) = format!("http://localhost:{}", current_port).parse() {
-                                let _ = win.navigate(url);
+                        } else if let Ok(url) = format!("http://localhost:{}", current_port).parse::<tauri::Url>() {
+                            for (_, win) in app_handle.webview_windows() {
+                                let _ = win.navigate(url.clone());
                             }
                         }
 
@@ -192,7 +334,7 @@ pub fn run() {
             ..
         } = event
         {
-            if app_handle.get_webview_window("main").is_none() {
+            if app_handle.webview_windows().is_empty() {
                 let port = port_for_events.load(Ordering::SeqCst);
                 let _ = create_main_window(app_handle, port);
             }

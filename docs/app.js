@@ -85,7 +85,7 @@
   }
 
   // Fetch latest GitHub Release info & asset links
-  fetch(LATEST_API)
+  fetch(LATEST_API, { cache: 'no-store' })
     .then((res) => (res.ok ? res.json() : null))
     .then((release) => {
       if (!release) return;

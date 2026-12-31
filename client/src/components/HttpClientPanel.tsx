@@ -204,6 +204,60 @@ export function HttpClientPanel({
   const mainSplitRef = useRef<HTMLDivElement>(null);
   const reqRespSplitRef = useRef<HTMLDivElement>(null);
 
+  const handleResponseHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button, input, a, select, textarea')) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let active = false;
+    let currentZone: 'right' | 'bottom' | null = null;
+    const prevUserSelect = document.body.style.userSelect;
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      document.body.style.userSelect = prevUserSelect;
+      setDraggingRespPanel(false);
+      setDragOverDock(null);
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      if (!active) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+        active = true;
+        document.body.style.userSelect = 'none';
+        setDraggingRespPanel(true);
+      }
+
+      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const zoneEl = el?.closest('[data-resp-dock-zone]') as HTMLElement | null;
+      const zone = (zoneEl?.dataset.respDockZone as 'right' | 'bottom' | undefined) ?? null;
+      if (zone !== currentZone) {
+        currentZone = zone;
+        setDragOverDock(zone);
+      }
+    };
+
+    const onPointerUp = () => {
+      if (active && currentZone === 'right') {
+        setSplitLayout('horizontal');
+      } else if (active && currentZone === 'bottom') {
+        setSplitLayout('vertical');
+      }
+      cleanup();
+    };
+
+    const onPointerCancel = () => {
+      cleanup();
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+  };
+
   const buildTabFromRequest = (req: SavedHttpRequest, tabId?: string): HttpOpenTab => {
     const cached = tempResponseCache.get(getTempCacheKey(projectId, req.id));
     return {
@@ -1528,18 +1582,9 @@ export function HttpClientPanel({
             className="flex min-h-[140px] min-w-0 flex-1 flex-col overflow-hidden bg-[#FCFBF9]"
           >
             <div
-              draggable
-              onDragStart={(e) => {
-                e.dataTransfer.setData('application/x-mockshare-resp-panel', '1');
-                e.dataTransfer.effectAllowed = 'move';
-                setDraggingRespPanel(true);
-              }}
-              onDragEnd={() => {
-                setDraggingRespPanel(false);
-                setDragOverDock(null);
-              }}
+              onPointerDown={handleResponseHeaderPointerDown}
               title="Drag to dock Response panel on the right or bottom"
-              className="flex cursor-grab flex-wrap items-center justify-between gap-2 border-b border-[#EFECE6] bg-white px-4 py-2 active:cursor-grabbing"
+              className="flex cursor-grab select-none flex-wrap items-center justify-between gap-2 border-b border-[#EFECE6] bg-white px-4 py-2 active:cursor-grabbing"
             >
               <div className="flex items-center gap-1">
                 <GripVertical className="mr-0.5 hidden h-3.5 w-3.5 shrink-0 text-[#50514F]/35 md:block" />
@@ -1768,49 +1813,27 @@ export function HttpClientPanel({
           {draggingRespPanel && (
             <>
               <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (dragOverDock !== 'right') setDragOverDock('right');
-                }}
-                onDragLeave={() => setDragOverDock((prev) => (prev === 'right' ? null : prev))}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setSplitLayout('horizontal');
-                  setDraggingRespPanel(false);
-                  setDragOverDock(null);
-                }}
+                data-resp-dock-zone="right"
                 className={`hidden md:flex absolute inset-y-2 right-2 z-40 w-1/3 items-center justify-center rounded-xl border-2 border-dashed transition ${
                   dragOverDock === 'right'
                     ? 'border-[#247BA0] bg-[#247BA0]/15 text-[#247BA0]'
                     : 'border-[#247BA0]/45 bg-white/80 text-[#50514F]/70'
                 }`}
               >
-                <span className="rounded-lg bg-white/95 px-3 py-1.5 text-xs font-semibold shadow-sm">
+                <span className="pointer-events-none rounded-lg bg-white/95 px-3 py-1.5 text-xs font-semibold shadow-sm">
                   Drop here to place on Right
                 </span>
               </div>
 
               <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (dragOverDock !== 'bottom') setDragOverDock('bottom');
-                }}
-                onDragLeave={() => setDragOverDock((prev) => (prev === 'bottom' ? null : prev))}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setSplitLayout('vertical');
-                  setDraggingRespPanel(false);
-                  setDragOverDock(null);
-                }}
+                data-resp-dock-zone="bottom"
                 className={`hidden md:flex absolute inset-x-2 bottom-2 z-40 h-28 items-center justify-center rounded-xl border-2 border-dashed transition ${
                   dragOverDock === 'bottom'
                     ? 'border-[#247BA0] bg-[#247BA0]/15 text-[#247BA0]'
                     : 'border-[#247BA0]/45 bg-white/80 text-[#50514F]/70'
                 }`}
               >
-                <span className="rounded-lg bg-white/95 px-3 py-1.5 text-xs font-semibold shadow-sm">
+                <span className="pointer-events-none rounded-lg bg-white/95 px-3 py-1.5 text-xs font-semibold shadow-sm">
                   Drop here to place at Bottom
                 </span>
               </div>

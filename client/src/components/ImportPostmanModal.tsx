@@ -15,9 +15,11 @@ import { Input } from './ui/Input';
 interface ImportPostmanModalProps {
   open: boolean;
   mode?: 'mock' | 'http';
+  allowWorkspaceChoice?: boolean;
   activeProject: Project | null;
   onClose: () => void;
   onImport: (params: {
+    destinationWorkspace: 'mock' | 'http';
     targetMode: 'current' | 'new';
     newProjectName: string;
     newProjectSlug: string;
@@ -29,11 +31,13 @@ interface ImportPostmanModalProps {
 export function ImportPostmanModal({
   open,
   mode = 'mock',
+  allowWorkspaceChoice = false,
   activeProject,
   onClose,
   onImport,
 }: ImportPostmanModalProps) {
   const fileInputId = useId();
+  const [workspaceChoice, setWorkspaceChoice] = useState<'mock' | 'http'>(mode);
   const [parsed, setParsed] = useState<ParsedPostmanCollection | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [targetMode, setTargetMode] = useState<'current' | 'new'>('current');
@@ -48,6 +52,7 @@ export function ImportPostmanModal({
 
   useEffect(() => {
     if (open) {
+      setWorkspaceChoice(mode);
       setParsed(null);
       setSelectedIds(new Set());
       setTargetMode(activeProject ? 'current' : 'new');
@@ -158,10 +163,17 @@ export function ImportPostmanModal({
       return;
     }
 
+    const effectiveMode = allowWorkspaceChoice ? workspaceChoice : mode;
+    if (effectiveMode === 'http' && !activeProject) {
+      setError('Select or create a project first before importing to HTTP Client.');
+      return;
+    }
+
     setError(null);
     setImporting(true);
     try {
       await onImport({
+        destinationWorkspace: effectiveMode,
         targetMode,
         newProjectName: newProjectName.trim(),
         newProjectSlug: newProjectSlug.trim() || slugifyProjectName(newProjectName),
@@ -176,14 +188,51 @@ export function ImportPostmanModal({
     }
   };
 
+  const effectiveMode = allowWorkspaceChoice ? workspaceChoice : mode;
+
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
-      title={mode === 'http' ? 'Import HTTP Requests (Postman / cURL)' : 'Import Endpoints (Postman / cURL)'}
+      title={effectiveMode === 'http' ? 'Import HTTP Requests (Postman / cURL)' : 'Import Endpoints (Postman / cURL)'}
       maxWidthClass="max-w-2xl"
     >
       <form onSubmit={handleSubmit} className="space-y-5 p-6">
+        {allowWorkspaceChoice && (
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-[#50514F]">Import To</span>
+            <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#E2E1DC] bg-[#F5F5F4] p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaceChoice('mock');
+                  setError(null);
+                }}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                  workspaceChoice === 'mock'
+                    ? 'bg-white text-[#50514F] shadow-xs'
+                    : 'text-[#50514F]/65 hover:text-[#50514F]'
+                }`}
+              >
+                Mock API Share
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaceChoice('http');
+                  setError(null);
+                }}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                  workspaceChoice === 'http'
+                    ? 'bg-white text-[#50514F] shadow-xs'
+                    : 'text-[#50514F]/65 hover:text-[#50514F]'
+                }`}
+              >
+                HTTP Client
+              </button>
+            </div>
+          </div>
+        )}
         <p className="text-xs leading-relaxed text-[#50514F]/70">
           Import endpoints from a Postman Collection (v2.0 / v2.1 JSON) or paste one or more cURL commands.
         </p>
@@ -345,7 +394,7 @@ export function ImportPostmanModal({
             </div>
 
             {/* Target selection (MockShare only) */}
-            {mode === 'mock' && (
+            {effectiveMode === 'mock' && (
               <div className="space-y-2.5">
               <span className="block text-xs font-medium text-[#50514F]">Import Destination</span>
               <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#E2E1DC] bg-[#F5F5F4] p-1">

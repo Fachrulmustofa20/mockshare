@@ -242,9 +242,9 @@ export function HttpRequestsSidebar({
             if (justDraggedRef.current) return;
             onSelectRequest(req);
           }}
-          className={`group relative flex cursor-pointer select-none items-center justify-between gap-2 border-b border-[#F1EFEA] px-3.5 py-2.5 transition ${
+          className={`group relative flex cursor-pointer select-none items-center justify-between gap-2 border-b border-[#F1EFEA] px-3.5 py-2.5 transition active:cursor-grabbing ${
             active && !activeExampleId ? 'bg-[#F1EFEA]' : 'hover:bg-[#F5F4F0]'
-          } ${draggingId === req.id ? 'opacity-50' : ''}`}
+          } ${draggingId === req.id ? 'cursor-grabbing opacity-50' : ''}`}
         >
           {showBefore && (
             <div className="pointer-events-none absolute inset-x-2 top-0 h-0.5 rounded-full bg-[#247BA0]" />
@@ -497,7 +497,9 @@ export function HttpRequestsSidebar({
                       }
                       onContextMenu={(e) => openContextMenu(e, { kind: 'folder', node })}
                       style={{ paddingLeft: `${12 + depth * 14}px` }}
-                      className="group flex cursor-grab select-none items-center justify-between border-b border-[#EFECE6] bg-[#F5F4F0] pr-3 py-1.5 active:cursor-grabbing"
+                      className={`group flex cursor-pointer select-none items-center justify-between border-b border-[#EFECE6] bg-[#F5F4F0] pr-3 py-1.5 active:cursor-grabbing ${
+                        draggingFolder === node.fullPath ? 'cursor-grabbing' : ''
+                      }`}
                     >
                       <div
                         role="button"

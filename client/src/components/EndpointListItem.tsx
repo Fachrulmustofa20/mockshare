@@ -49,9 +49,9 @@ export function EndpointListItem({
           onSelect();
         }
       }}
-      className={`group relative cursor-pointer select-none border-b border-[#E0E1DF] px-4 py-3 transition focus:outline-none focus-visible:bg-white ${
+      className={`group relative cursor-pointer select-none border-b border-[#E0E1DF] px-4 py-3 transition active:cursor-grabbing focus:outline-none focus-visible:bg-white ${
         selected ? 'bg-white' : 'hover:bg-[#EBECEB]/70'
-      } ${!endpoint.enabled ? 'opacity-55' : ''} ${isDragging ? 'opacity-40' : ''}`}
+      } ${!endpoint.enabled ? 'opacity-55' : ''} ${isDragging ? 'cursor-grabbing opacity-40' : ''}`}
     >
       {selected && (
         <span

@@ -47,6 +47,7 @@ html.dark {
 
 html {
   scroll-behavior: smooth;
+  overflow-x: hidden;
 }
 
 body {
@@ -56,6 +57,7 @@ body {
   color: var(--text-primary);
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
 }
 
 a {
@@ -329,6 +331,7 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .sidebar-label {
@@ -384,6 +387,7 @@ html.dark .m-del { color: #ff8a87; }
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
 }
 
 .preview-url-bar {
@@ -489,6 +493,7 @@ h2 {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
 }
 
 .feature-diagram {
@@ -564,6 +569,7 @@ tbody tr:last-child td {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 
 .download-card h3 {
@@ -659,20 +665,92 @@ tbody tr:last-child td {
   color: var(--text-strong);
 }
 
+@media (max-width: 960px) {
+  .download-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 900px) {
   .preview-body {
     grid-template-columns: 1fr;
+    min-height: auto;
   }
   .preview-sidebar {
     border-right: 0;
     border-bottom: 1px solid var(--border);
   }
   .visual-grid,
-  .download-grid,
   .faq-list {
     grid-template-columns: 1fr;
   }
   .nav-links {
     display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .container {
+    padding: 0 16px;
+  }
+  .navbar-inner {
+    height: 58px;
+    gap: 8px;
+  }
+  .nav-actions .btn {
+    padding: 7px 12px;
+    font-size: 0.8rem;
+  }
+  .nav-actions .btn-icon {
+    padding: 6px;
+    width: 34px;
+    height: 34px;
+  }
+  .hero {
+    padding: 36px 0 28px;
+  }
+  .hero-subtitle {
+    font-size: 0.96rem;
+  }
+  .hero-cta {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .hero-cta .btn-lg {
+    width: 100%;
+  }
+  .hero-meta {
+    gap: 8px 14px;
+    font-size: 0.78rem;
+  }
+  .app-titlebar {
+    padding: 10px 12px;
+  }
+  .preview-tabs {
+    width: 100%;
+  }
+  .preview-tab {
+    flex: 1 1 auto;
+    text-align: center;
+    padding: 6px 8px;
+    font-size: 0.74rem;
+  }
+  .preview-main {
+    padding: 14px;
+  }
+  .code-block {
+    padding: 12px;
+    font-size: 0.74rem;
+  }
+  .section {
+    padding: 40px 0;
+  }
+  .download-grid {
+    grid-template-columns: 1fr;
+  }
+  th,
+  td {
+    padding: 10px 12px;
+    font-size: 0.82rem;
   }
 }

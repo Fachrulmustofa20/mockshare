@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://fachrulmustofa20.github.io/mockshare/sitemap.xml

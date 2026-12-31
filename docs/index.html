@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MockShare — Local Mock API Server &amp; HTTP Client Desktop App</title>
+    <meta
+      name="description"
+      content="MockShare is a fast, local-first Mock API Server and HTTP Client for macOS, Windows, and Linux. Create conditional mock responses, share endpoints on LAN/Wi-Fi, inspect live logs, and import Postman/cURL without login."
+    />
+    <meta
+      name="keywords"
+      content="MockShare, local mock api server, offline postman alternative, http client desktop app, mock api conditional response, api mocking tool, live request logs, tauri api client"
+    />
+    <meta name="author" content="Fachrul Mustofa" />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://fachrulmustofa20.github.io/mockshare/" />
+    <link rel="icon" type="image/png" href="./assets/logo.png" />
+
+    <!-- Open Graph / Social -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://fachrulmustofa20.github.io/mockshare/" />
+    <meta property="og:title" content="MockShare — Local Mock API Server &amp; HTTP Client" />
+    <meta
+      property="og:description"
+      content="Lightweight local-first Mock API Server &amp; HTTP Client with conditional rules, LAN sharing, Postman/cURL import, and real-time request logs."
+    />
+    <meta property="og:image" content="https://fachrulmustofa20.github.io/mockshare/assets/og-image.png" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="MockShare — Local Mock API Server &amp; HTTP Client" />
+    <meta
+      name="twitter:description"
+      content="Local-first Mock API Server &amp; HTTP Client (~3–6 MB Tauri app). No login required."
+    />
+    <meta name="twitter:image" content="https://fachrulmustofa20.github.io/mockshare/assets/og-image.png" />
+
+    <!-- Structured Data for Google -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "MockShare",
+        "operatingSystem": "macOS, Windows, Linux",
+        "applicationCategory": "DeveloperApplication",
+        "description": "Local-first Web & Cross-Platform Desktop Mock API Server and HTTP Client with conditional multiple responses, pass-through proxying, LAN sharing, and live request logs.",
+        "url": "https://fachrulmustofa20.github.io/mockshare/",
+        "downloadUrl": "https://github.com/Fachrulmustofa20/mockshare/releases",
+        "softwareVersion": "1.2.4",
+        "author": {
+          "@type": "Person",
+          "name": "Fachrul Mustofa",
+          "url": "https://fachrulmustofa.site/"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
+
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="navbar">
+      <div class="container navbar-inner">
+        <a href="#top" class="brand">
+          <img src="./assets/logo.png" alt="MockShare logo" width="30" height="30" />
+          <span>MockShare</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary navigation">
+          <a href="#visual-tour">Features</a>
+          <a href="#comparison">Comparison</a>
+          <a href="#download">Download</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+
+        <div class="nav-actions">
+          <button
+            id="theme-toggle"
+            type="button"
+            class="btn btn-secondary btn-icon"
+            aria-label="Switch to dark mode"
+          >
+            🌙
+          </button>
+          <a
+            href="https://github.com/Fachrulmustofa20/mockshare"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-secondary"
+          >
+            GitHub
+          </a>
+          <a href="#download" class="btn btn-primary">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- Hero -->
+      <section class="hero">
+        <div class="container">
+          <div class="hero-header">
+            <div class="pill-badge">
+              <span class="pill-dot" aria-hidden="true"></span>
+              <span id="latest-version-badge">100% Local-First · No Account Required</span>
+            </div>
+
+            <h1>Local Mock API Server &amp; HTTP Client in One Lightweight App</h1>
+            <p class="hero-subtitle">
+              Build conditional mock APIs, test endpoints in a multi-tab HTTP Client, share mocks over
+              your local Wi-Fi, and inspect real-time logs — all offline in a ~3–6 MB desktop app.
+            </p>
+
+            <div class="hero-cta">
+              <a
+                id="primary-download-cta"
+                href="https://github.com/Fachrulmustofa20/mockshare/releases"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-primary btn-lg"
+              >
+                Download Desktop App
+              </a>
+              <a
+                href="https://github.com/Fachrulmustofa20/mockshare"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-secondary btn-lg"
+              >
+                View Source on GitHub
+              </a>
+            </div>
+
+            <div class="hero-meta">
+              <span>✓ macOS, Windows &amp; Linux</span>
+              <span>✓ Tauri v2 + Rust (~3–6 MB)</span>
+              <span>✓ Postman v2.1 &amp; cURL Import/Export</span>
+              <span>✓ Light &amp; Dark Mode</span>
+            </div>
+          </div>
+
+          <!-- Interactive Visual Preview -->
+          <div class="app-frame" aria-label="Interactive MockShare workspace preview">
+            <div class="app-titlebar">
+              <div class="window-dots" aria-hidden="true">
+                <span class="dot-red"></span>
+                <span class="dot-amber"></span>
+                <span class="dot-teal"></span>
+              </div>
+
+              <div class="preview-tabs" role="tablist" aria-label="Workspace modes">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="true"
+                  class="preview-tab active"
+                  data-preview-tab="mock"
+                >
+                  Mock API Share
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  class="preview-tab"
+                  data-preview-tab="http"
+                >
+                  HTTP Client
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  class="preview-tab"
+                  data-preview-tab="logs"
+                >
+                  Live Logs (SSE)
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  class="preview-tab"
+                  data-preview-tab="lan"
+                >
+                  LAN Sharing
+                </button>
+              </div>
+
+              <span class="mono" style="font-size: 0.76rem; color: var(--text-muted)">
+                http://localhost:4783/m/payments
+              </span>
+            </div>
+
+            <div class="preview-body">
+              <aside class="preview-sidebar" aria-label="Sample endpoints">
+                <div class="sidebar-label">Payments / Buy</div>
+                <div class="endpoint-item active">
+                  <span class="method-badge m-post">POST</span>
+                  <span>/v1/checkout</span>
+                </div>
+                <div class="endpoint-item">
+                  <span class="method-badge m-get">GET</span>
+                  <span>/v1/orders/:id</span>
+                </div>
+                <div class="endpoint-item">
+                  <span class="method-badge m-put">PUT</span>
+                  <span>/v1/orders/:id</span>
+                </div>
+                <div class="endpoint-item">
+                  <span class="method-badge m-del">DELETE</span>
+                  <span>/v1/orders/:id</span>
+                </div>
+              </aside>
+
+              <div class="preview-main">
+                <!-- Panel 1: Mock API Share -->
+                <div class="preview-panel active" data-preview-panel="mock">
+                  <div class="preview-url-bar">
+                    <div>
+                      <span class="method-badge m-post">POST</span>
+                      <code class="mono" style="margin-left: 8px">/m/payments/v1/checkout</code>
+                    </div>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap">
+                      <span class="rule-chip">Priority #1 · body.amount &gt; 1000</span>
+                      <span class="rule-chip status-200 tabular-nums">200 OK · 120ms delay</span>
+                    </div>
+                  </div>
+                  <pre class="code-block" style="margin-top: 12px"><code>{
+  "status": "requires_verification",
+  "transactionId": "txn_982341",
+  "channel": "3DS",
+  "message": "High-value checkout rule matched"
+}</code></pre>
+                </div>
+
+                <!-- Panel 2: HTTP Client -->
+                <div class="preview-panel" data-preview-panel="http">
+                  <div class="preview-url-bar">
+                    <div>
+                      <span class="method-badge m-post">POST</span>
+                      <code class="mono" style="margin-left: 8px"
+                        >{{baseUrl}}/v1/checkout</code
+                      >
+                    </div>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap">
+                      <span class="rule-chip">Env: Staging</span>
+                      <span class="rule-chip status-200">Save as Example → Mock</span>
+                    </div>
+                  </div>
+                  <pre class="code-block" style="margin-top: 12px"><code>// Test Script (pm.test)
+pm.test("Checkout returns transactionId", () =&gt; {
+  const json = pm.response.json();
+  pm.expect(pm.response.code).to.eql(200);
+  pm.environment.set("lastTxnId", json.transactionId);
+});</code></pre>
+                </div>
+
+                <!-- Panel 3: Live Logs -->
+                <div class="preview-panel" data-preview-panel="logs">
+                  <div class="preview-url-bar">
+                    <strong>Real-Time Request Stream (SSE)</strong>
+                    <span class="rule-chip">Storage: SQLite · Retention: 7 days / 500 logs</span>
+                  </div>
+                  <pre class="code-block" style="margin-top: 12px"><code>[09:24:11] POST /m/payments/v1/checkout   → 200 OK   (124ms)  [Rule #1: High-Value]
+[09:24:18] GET  /m/payments/v1/orders/42  → 200 OK   (3ms)    [Default Fallback]
+[09:24:25] GET  /m/payments/v1/health     → 200 OK   (48ms)   [Pass-Through Proxy]
+[09:24:31] POST /m/payments/v1/checkout   → 400 ERR  (2ms)    [Rule #2: Missing Token]</code></pre>
+                </div>
+
+                <!-- Panel 4: LAN Sharing -->
+                <div class="preview-panel" data-preview-panel="lan">
+                  <div class="preview-url-bar">
+                    <strong>Share on Same Wi-Fi / LAN</strong>
+                    <span class="rule-chip status-200">Detected IP: 192.168.1.24</span>
+                  </div>
+                  <pre class="code-block" style="margin-top: 12px"><code># Hit your local mock directly from iOS, Android, or a teammate's laptop:
+curl -X POST http://192.168.1.24:4783/m/payments/v1/checkout \
+  -H "Content-Type: application/json" \
+  -d '{"amount": 2500, "currency": "IDR"}'</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Visual Features -->
+      <section id="visual-tour" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Visual Tour</div>
+            <h2>Everything you need to mock, test, and debug APIs locally</h2>
+            <p class="section-desc">
+              Designed for frontend, mobile, and backend engineers who want instant API mocking and
+              testing without cloud accounts or heavy Electron bloat.
+            </p>
+          </div>
+
+          <figure
+            style="
+              margin: 0 0 24px;
+              background: var(--bg-card);
+              border: 1px solid var(--border);
+              border-radius: 14px;
+              overflow: hidden;
+              box-shadow: var(--shadow-card);
+            "
+          >
+            <img
+              src="./assets/og-image.png"
+              alt="MockShare overview: local mock API server sending JSON responses over Wi-Fi LAN to mobile devices"
+              width="1200"
+              height="630"
+              loading="lazy"
+              style="display: block; width: 100%; height: auto"
+            />
+          </figure>
+
+          <div class="visual-grid">
+            <!-- Card 1: Conditional Rules -->
+            <article class="feature-card">
+              <div class="feature-diagram">
+                <svg
+                  viewBox="0 0 460 150"
+                  width="100%"
+                  height="auto"
+                  role="img"
+                  aria-label="Diagram showing incoming request evaluated by Priority 1, Priority 2, and Fallback mock response rules"
+                >
+                  <rect x="8" y="48" width="110" height="54" rx="10" fill="var(--bg-card)" stroke="var(--border-strong)" />
+                  <text x="63" y="71" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-strong)">Incoming Request</text>
+                  <text x="63" y="88" text-anchor="middle" font-size="8.5" fill="var(--text-muted)">Headers · Query · Body</text>
+
+                  <path d="M118 75 L154 32 M118 75 L154 75 M118 75 L154 118" stroke="var(--accent-blue)" stroke-width="1.8" fill="none" />
+
+                  <rect x="156" y="12" width="160" height="36" rx="8" fill="var(--bg-card)" stroke="var(--accent-blue)" />
+                  <text x="236" y="34" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-strong)">#1 role == "admin"</text>
+
+                  <rect x="156" y="57" width="160" height="36" rx="8" fill="var(--bg-card)" stroke="var(--border-strong)" />
+                  <text x="236" y="79" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-strong)">#2 token missing</text>
+
+                  <rect x="156" y="102" width="160" height="36" rx="8" fill="var(--bg-card)" stroke="var(--border-strong)" />
+                  <text x="236" y="124" text-anchor="middle" font-size="11" fill="var(--text-muted)">Default Fallback / Proxy</text>
+
+                  <path d="M316 30 L346 30 M316 75 L346 75 M316 120 L346 120" stroke="var(--border-strong)" stroke-width="1.5" />
+
+                  <rect x="348" y="14" width="102" height="32" rx="8" fill="rgba(112,193,179,0.22)" stroke="#70C1B3" />
+                  <text x="399" y="34" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-strong)">200 OK</text>
+
+                  <rect x="348" y="59" width="102" height="32" rx="8" fill="rgba(242,95,92,0.2)" stroke="#F25F5C" />
+                  <text x="399" y="79" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-strong)">401 Unauth</text>
+
+                  <rect x="348" y="104" width="102" height="32" rx="8" fill="rgba(255,224,102,0.28)" stroke="#FFE066" />
+                  <text x="399" y="124" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-strong)">Pass-Through</text>
+                </svg>
+              </div>
+              <div>
+                <h3>Conditional Rules &amp; Pass-Through Proxy</h3>
+                <p>
+                  Define multiple responses per endpoint with priority ordering, JSON dot-notation
+                  matching (<code>user.role</code>), regex, simulated latency, and automatic
+                  pass-through to a real upstream API.
+                </p>
+              </div>
+            </article>
+
+            <!-- Card 2: HTTP Client to Mock -->
+            <article class="feature-card">
+              <div class="feature-diagram">
+                <svg
+                  viewBox="0 0 460 150"
+                  width="100%"
+                  height="auto"
+                  role="img"
+                  aria-label="Diagram showing HTTP Client request saved as example and converted to a local mock rule in one click"
+                >
+                  <rect x="10" y="34" width="128" height="82" rx="10" fill="var(--bg-card)" stroke="var(--border-strong)" />
+                  <text x="74" y="64" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-strong)">HTTP Client</text>
+                  <text x="74" y="82" text-anchor="middle" font-size="10" fill="var(--text-muted)">Tabs · {{env}} · Scripts</text>
+                  <text x="74" y="98" text-anchor="middle" font-size="10" fill="var(--accent-blue)">Paste cURL / Send</text>
+
+                  <path d="M138 75 L166 75" stroke="var(--accent-blue)" stroke-width="2" />
+
+                  <rect x="168" y="34" width="128" height="82" rx="10" fill="var(--bg-card)" stroke="var(--accent-blue)" />
+                  <text x="232" y="64" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-strong)">Saved Example</text>
+                  <text x="232" y="82" text-anchor="middle" font-size="10" fill="var(--text-muted)">1-Click Save</text>
+                  <text x="232" y="98" text-anchor="middle" font-size="10" fill="var(--text-muted)">Req + Res Snapshot</text>
+
+                  <path d="M296 75 L324 75" stroke="var(--accent-teal)" stroke-width="2" />
+
+                  <rect x="326" y="34" width="124" height="82" rx="10" fill="rgba(112,193,179,0.18)" stroke="#70C1B3" />
+                  <text x="388" y="64" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-strong)">Mock Endpoint</text>
+                  <text x="388" y="82" text-anchor="middle" font-size="10" fill="var(--text-muted)">Live at /m/slug</text>
+                  <text x="388" y="98" text-anchor="middle" font-size="10" fill="var(--text-strong)">Ready to Share</text>
+                </svg>
+              </div>
+              <div>
+                <h3>Built-in HTTP Client → One-Click Mock</h3>
+                <p>
+                  Hit a real API, save the response as an Example, and turn it into a local Mock
+                  Endpoint in one click. Includes JSON folding, environment autocomplete, and
+                  <code>pm.*</code> test scripts.
+                </p>
+              </div>
+            </article>
+
+            <!-- Card 3: LAN Sharing -->
+            <article class="feature-card">
+              <div class="feature-diagram">
+                <svg
+                  viewBox="0 0 460 150"
+                  width="100%"
+                  height="auto"
+                  role="img"
+                  aria-label="Diagram showing MockShare sharing local endpoints over Wi-Fi LAN IP to mobile devices and teammates"
+                >
+                  <rect x="14" y="36" width="148" height="78" rx="10" fill="var(--bg-card)" stroke="var(--accent-blue)" />
+                  <text x="88" y="66" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-strong)">Your Laptop</text>
+                  <text x="88" y="84" text-anchor="middle" font-size="10" fill="var(--accent-blue)">192.168.1.24:4783</text>
+                  <text x="88" y="100" text-anchor="middle" font-size="10" fill="var(--text-muted)">Auto-detected LAN IP</text>
+
+                  <path d="M162 75 L234 34 M162 75 L234 75 M162 75 L234 116" stroke="var(--accent-teal)" stroke-width="1.8" stroke-dasharray="4 3" />
+
+                  <rect x="236" y="14" width="210" height="34" rx="8" fill="var(--bg-card)" stroke="var(--border-strong)" />
+                  <text x="341" y="35" text-anchor="middle" font-size="11" fill="var(--text-strong)">Android / iOS Physical Device</text>
+
+                  <rect x="236" y="58" width="210" height="34" rx="8" fill="var(--bg-card)" stroke="var(--border-strong)" />
+                  <text x="341" y="79" text-anchor="middle" font-size="11" fill="var(--text-strong)">Teammate Browser / Postman</text>
+
+                  <rect x="236" y="102" width="210" height="34" rx="8" fill="var(--bg-card)" stroke="var(--border-strong)" />
+                  <text x="341" y="123" text-anchor="middle" font-size="11" fill="var(--text-strong)">Emulator / QA Device on Wi-Fi</text>
+                </svg>
+              </div>
+              <div>
+                <h3>1-Click Same-Wi-Fi / LAN Sharing</h3>
+                <p>
+                  MockShare automatically detects your local IPv4 address so mobile developers and
+                  QA testers on the same Wi-Fi network can hit your local mocks immediately.
+                </p>
+              </div>
+            </article>
+
+            <!-- Card 4: Live Logs & Retention -->
+            <article class="feature-card">
+              <div class="feature-diagram">
+                <svg
+                  viewBox="0 0 460 150"
+                  width="100%"
+                  height="auto"
+                  role="img"
+                  aria-label="Diagram showing Live Logs storage options between SQLite with auto-retention and In-Memory RAM-only mode"
+                >
+                  <rect x="14" y="24" width="204" height="102" rx="10" fill="var(--bg-card)" stroke="var(--accent-blue)" />
+                  <text x="116" y="50" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-strong)">SQLite Mode (Persistent)</text>
+                  <text x="116" y="72" text-anchor="middle" font-size="10" fill="var(--text-muted)">Max: 100 – 1000 logs</text>
+                  <text x="116" y="90" text-anchor="middle" font-size="10" fill="var(--text-muted)">Retention: 1, 3, 7, 30 days</text>
+                  <text x="116" y="108" text-anchor="middle" font-size="10" fill="var(--accent-teal)">64 KB cap + VACUUM on Clear</text>
+
+                  <rect x="242" y="24" width="204" height="102" rx="10" fill="var(--bg-card)" stroke="var(--border-strong)" />
+                  <text x="344" y="50" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-strong)">In-Memory Mode (RAM)</text>
+                  <text x="344" y="72" text-anchor="middle" font-size="10" fill="var(--text-muted)">Zero disk footprint</text>
+                  <text x="344" y="90" text-anchor="middle" font-size="10" fill="var(--text-muted)">Ring buffer per project</text>
+                  <text x="344" y="108" text-anchor="middle" font-size="10" fill="var(--text-muted)">Auto-clears on app exit</text>
+                </svg>
+              </div>
+              <div>
+                <h3>Live Request Logs with Auto-Retention</h3>
+                <p>
+                  Watch incoming mock and HTTP Client traffic live via Server-Sent Events. Choose
+                  between persistent <strong>SQLite</strong> (with day/count retention) or
+                  zero-disk <strong>In-Memory</strong> storage.
+                </p>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Comparison -->
+      <section id="comparison" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Comparison</div>
+            <h2>How MockShare compares to similar tools</h2>
+            <p class="section-desc">
+              Built to combine local mock servers and everyday HTTP testing in one tiny native app.
+            </p>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Feature</th>
+                  <th class="col-highlight">MockShare</th>
+                  <th>Postman</th>
+                  <th>Insomnia</th>
+                  <th>Hoppscotch</th>
+                  <th>Mockoon</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Account / Login Required</td>
+                  <td class="col-highlight">No (100% local-first)</td>
+                  <td>Yes (cloud-first)</td>
+                  <td>Optional / pushed</td>
+                  <td>Optional</td>
+                  <td>No</td>
+                </tr>
+                <tr>
+                  <td>Desktop Tech &amp; Size</td>
+                  <td class="col-highlight">Tauri v2 (Rust), ~3–6 MB</td>
+                  <td>Electron (~150–300+ MB)</td>
+                  <td>Electron (~150+ MB)</td>
+                  <td>Tauri / Web</td>
+                  <td>Electron (~100+ MB)</td>
+                </tr>
+                <tr>
+                  <td>Local Mock API Server</td>
+                  <td class="col-highlight">Yes (unlimited projects)</td>
+                  <td>Cloud mock (limited)</td>
+                  <td>Limited / plugin</td>
+                  <td>No</td>
+                  <td>Yes</td>
+                </tr>
+                <tr>
+                  <td>Conditional Multiple Rules</td>
+                  <td class="col-highlight">Yes (priority, JSON path, regex)</td>
+                  <td>Example matching</td>
+                  <td>No</td>
+                  <td>No</td>
+                  <td>Yes</td>
+                </tr>
+                <tr>
+                  <td>Built-in HTTP Client &amp; Scripts</td>
+                  <td class="col-highlight">Yes (<code>pm.*</code>, envs, tabs, cURL)</td>
+                  <td>Yes</td>
+                  <td>Yes</td>
+                  <td>Yes</td>
+                  <td>No</td>
+                </tr>
+                <tr>
+                  <td>Save Response → Example → Mock</td>
+                  <td class="col-highlight">Yes (one-click pipeline)</td>
+                  <td>Via cloud mock</td>
+                  <td>No</td>
+                  <td>No</td>
+                  <td>Manual</td>
+                </tr>
+                <tr>
+                  <td>LAN / Wi-Fi Sharing</td>
+                  <td class="col-highlight">Yes (auto local IP + guide)</td>
+                  <td>Cloud URL only</td>
+                  <td>No</td>
+                  <td>No</td>
+                  <td>Manual IP</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Download & Quick Start -->
+      <section id="download" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Download &amp; Install</div>
+            <h2>Run on macOS, Windows, Linux, or Web</h2>
+            <p class="section-desc">
+              Grab the native desktop installer from GitHub Releases or run the Node.js web server
+              locally.
+            </p>
+          </div>
+
+          <div class="download-grid">
+            <article class="download-card">
+              <h3>macOS</h3>
+              <p>Universal / Apple Silicon <code>.dmg</code> or <code>.app.tar.gz</code>.</p>
+              <div class="snippet-box">
+                <code class="mono">xattr -cr /Applications/MockShare.app</code>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy="xattr -cr /Applications/MockShare.app"
+                >
+                  Copy
+                </button>
+              </div>
+              <a
+                id="dl-mac"
+                href="https://github.com/Fachrulmustofa20/mockshare/releases"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-primary"
+              >
+                Download macOS
+              </a>
+            </article>
+
+            <article class="download-card">
+              <h3>Windows</h3>
+              <p>NSIS installer (<code>.exe</code>) or <code>.msi</code> for Windows 10/11.</p>
+              <div class="snippet-box">
+                <code class="mono">More info → Run anyway</code>
+              </div>
+              <a
+                id="dl-win"
+                href="https://github.com/Fachrulmustofa20/mockshare/releases"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-primary"
+              >
+                Download Windows
+              </a>
+            </article>
+
+            <article class="download-card">
+              <h3>Linux</h3>
+              <p>Available as <code>.AppImage</code>, <code>.deb</code>, and <code>.rpm</code>.</p>
+              <div class="snippet-box">
+                <code class="mono">chmod +x MockShare_*.AppImage</code>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy="chmod +x MockShare_*.AppImage"
+                >
+                  Copy
+                </button>
+              </div>
+              <a
+                id="dl-linux"
+                href="https://github.com/Fachrulmustofa20/mockshare/releases"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-primary"
+              >
+                Download Linux
+              </a>
+            </article>
+
+            <article class="download-card">
+              <h3>Web / Node.js</h3>
+              <p>Run directly from source with Node.js 22.5+ (built-in <code>node:sqlite</code>).</p>
+              <div class="snippet-box">
+                <code class="mono">npm run dev</code>
+                <button type="button" class="copy-btn" data-copy="npm run dev">Copy</button>
+              </div>
+              <a
+                href="https://github.com/Fachrulmustofa20/mockshare#getting-started-web"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-secondary"
+              >
+                View Setup Guide
+              </a>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- FAQ -->
+      <section id="faq" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">FAQ</div>
+            <h2>Frequently asked questions</h2>
+          </div>
+
+          <div class="faq-list">
+            <article class="faq-item">
+              <h3>Does MockShare require an account or internet connection?</h3>
+              <p>
+                No. MockShare is 100% local-first and stores your projects, mock rules, HTTP
+                requests, and logs locally on your machine.
+              </p>
+            </article>
+            <article class="faq-item">
+              <h3>Can I import my existing Postman collections or cURL?</h3>
+              <p>
+                Yes. Both Mock API Share and HTTP Client support Postman Collection v2.1 and cURL
+                import/export, including pasting cURL directly into the URL bar.
+              </p>
+            </article>
+            <article class="faq-item">
+              <h3>How do I share local mocks with my phone?</h3>
+              <p>
+                Click Share on any mock endpoint to detect your Wi-Fi IPv4 address (e.g.
+                <code>192.168.x.x:4783</code>) and copy the LAN URL for any device on the same
+                network.
+              </p>
+            </article>
+            <article class="faq-item">
+              <h3>Will Live Logs fill up my disk over time?</h3>
+              <p>
+                No. You can switch Live Logs to <strong>In-Memory</strong> mode (RAM-only) or
+                configure SQLite auto-retention (<code>100–1000</code> logs or <code>1–30</code>
+                days) in Settings.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <div>
+          <strong>MockShare</strong> · Built by
+          <a href="https://fachrulmustofa.site/" target="_blank" rel="noopener noreferrer">
+            Fachrul Mustofa
+          </a>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/Fachrulmustofa20/mockshare" target="_blank" rel="noopener noreferrer">
+            GitHub
+          </a>
+          <a href="https://github.com/Fachrulmustofa20/mockshare/releases" target="_blank" rel="noopener noreferrer">
+            Releases
+          </a>
+          <a href="https://github.com/Fachrulmustofa20/mockshare/issues" target="_blank" rel="noopener noreferrer">
+            Issues
+          </a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>

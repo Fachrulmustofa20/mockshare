@@ -60,22 +60,25 @@
     });
   });
 
-  // Detect OS for primary Download CTA
+  // Detect OS for primary Download CTA (excluding mobile UAs like Android/iOS)
   const detectOS = () => {
     const ua = navigator.userAgent.toLowerCase();
-    if (ua.includes('mac')) return 'mac';
-    if (ua.includes('win')) return 'win';
-    if (ua.includes('linux')) return 'linux';
+    const platform = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+    if (/android|iphone|ipad|ipod/.test(ua)) return 'other';
+    if (platform.includes('mac') || ua.includes('macintosh')) return 'mac';
+    if (platform.includes('win') || ua.includes('windows')) return 'win';
+    if (platform.includes('linux') || ua.includes('linux')) return 'linux';
     return 'other';
   };
 
+  const detectedOS = detectOS();
   const primaryCta = document.getElementById('primary-download-cta');
   const osLabel = {
     mac: 'Download for macOS',
     win: 'Download for Windows',
     linux: 'Download for Linux',
     other: 'Download Desktop App',
-  }[detectOS()];
+  }[detectedOS];
 
   if (primaryCta) {
     primaryCta.textContent = osLabel;
@@ -99,11 +102,18 @@
       const winUrl = findAsset([/setup\.exe$/i, /\.msi$/i]) || RELEASES_PAGE;
       const linuxUrl = findAsset([/\.AppImage$/i, /\.deb$/i, /\.rpm$/i]) || RELEASES_PAGE;
 
-      const os = detectOS();
       if (primaryCta) {
+        const tagSuffix = release.tag_name ? ` (${release.tag_name})` : '';
+        primaryCta.textContent = `${osLabel}${tagSuffix}`;
         primaryCta.setAttribute(
           'href',
-          os === 'mac' ? macUrl : os === 'win' ? winUrl : os === 'linux' ? linuxUrl : RELEASES_PAGE
+          detectedOS === 'mac'
+            ? macUrl
+            : detectedOS === 'win'
+              ? winUrl
+              : detectedOS === 'linux'
+                ? linuxUrl
+                : RELEASES_PAGE
         );
       }
 
@@ -116,6 +126,16 @@
         const el = document.getElementById(id);
         if (el && url) el.setAttribute('href', url);
       });
+
+      const activeDlId =
+        detectedOS === 'mac' ? 'dl-mac' : detectedOS === 'win' ? 'dl-win' : detectedOS === 'linux' ? 'dl-linux' : null;
+      if (activeDlId) {
+        const card = document.getElementById(activeDlId)?.closest('.download-card');
+        if (card) {
+          card.style.borderColor = 'var(--accent-blue)';
+          card.style.boxShadow = 'var(--shadow-soft)';
+        }
+      }
     })
     .catch(() => {
       // Fallback links already point to GitHub Releases

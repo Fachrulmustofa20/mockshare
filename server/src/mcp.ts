@@ -384,7 +384,7 @@ export function createMcpHandlers(getPort: () => number) {
           result: {
             protocolVersion: '2025-03-26',
             capabilities: { tools: {} },
-            serverInfo: { name: 'mockshare', version: '1.2.6' },
+            serverInfo: { name: 'mockshare', version: '1.2.7' },
           },
         });
       }

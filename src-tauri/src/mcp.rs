@@ -465,7 +465,7 @@ pub async fn handle_mcp_post(
             "result": {
                 "protocolVersion": "2025-03-26",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "mockshare", "version": "1.2.6" }
+                "serverInfo": { "name": "mockshare", "version": "1.2.7" }
             }
         }),
         "ping" => json!({ "jsonrpc": "2.0", "id": id_val, "result": {} }),
